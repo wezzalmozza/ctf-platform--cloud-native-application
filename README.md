@@ -1,318 +1,301 @@
-# ctf-platform--cloud-native-application
-Guide complet : plateforme CTF cloud native
-
-Voici toutes les étapes, dans l'ordre, avec les outils et les pièges à éviter. Une règle domine tout : ne passe à la phase suivante que quand la précédente marche de bout en bout. Le plus gros risque est de vouloir tout faire d'un coup (Kubernetes + Keycloak + CI/CD), de se perdre et d'abandonner.
-
-Phase 0 : Préparation (1 à 2 jours)
-
-Machine
-
-Linux (Ubuntu 22.04/24.04) ou une VM Linux : 4 CPU, 8 Go de RAM, 40 Go de disque minimum. 16 Go de RAM sont plus confortables pour k3s, Keycloak et Prometheus ensemble.
-Réseau local uniquement (VM en réseau host-only/NAT), car les challenges sont vulnérables.
-
-Outils à installer
-
-Besoin	Outil
-Conteneurs	Docker + Docker Compose v2
-Langage backend	Python 3.12
-Frontend	Node.js 20+
-Kubernetes	k3s (plus tard)
-CLI K8s	kubectl, Helm, k9s (très pratique)
-Versioning	Git + dépôt GitHub
-API/test	curl, Postman ou Bruno
-Éditeur	VS Code
-
-Actions
-
-Crée le dépôt ctf-platform/ avec l'arborescence de tes notes.
-Ajoute tout de suite un .gitignore, un .env.example et un README.md.
-Active Gitleaks en pre-commit dès le début : un secret commité est impossible à retirer proprement.
-Phase 1 : Backend de base avec Docker Compose (1 à 2 semaines)
-
-Objectif : jouer un CTF minimal via l'API (curl/Postman), sans interface.
-
-Étape 1.1 : PostgreSQL
-Un seul conteneur Postgres au départ, avec une base par service (teams_db, challenges_db, submissions_db). Ça respecte l'idée microservices sans multiplier les conteneurs.
-Script d'init dans docker-entrypoint-initdb.d/.
-Étape 1.2 : Premier service, Challenges
-
-Commence par le plus simple. Stack recommandée :
-
-FastAPI + Uvicorn
-SQLAlchemy 2.0 + Alembic (migrations)
-Pydantic v2 (validation)
-pytest + httpx (tests)
-
-Fonctionnalités :
-
-GET /challenges : liste (sans les flags !)
-GET /challenges/{id}
-POST /challenges : admin seulement
-Modèle : id, titre, catégorie, description, points, difficulté, flag_hash, actif
-
-⚠️ Ne stocke jamais le flag en clair : hash (SHA-256 avec sel) ou HMAC.
-
-Structure type d'un service :
-
-services/challenges/
-├── app/
-│   ├── main.py
-│   ├── models.py
-│   ├── schemas.py
-│   ├── routes.py
-│   └── db.py
-├── alembic/
-├── tests/
-├── Dockerfile
-└── requirements.txt
-
-Dockerfile (déjà sécurisé, utile pour la suite) :
-
-dockerfile
-FROM python:3.12-slim
-RUN useradd -u 10001 -m app
-WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-COPY app/ ./app/
-USER 10001
-EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
-Étape 1.3 : Service Teams
-POST /teams, GET /teams/{id}, POST /teams/{id}/members
-Un code d'invitation pour rejoindre une équipe.
-Étape 1.4 : Service Submissions
-
-Le cœur logique du CTF :
-
-POST /submissions avec {challenge_id, flag}
-Compare le hash au flag attendu (comparaison à temps constant : hmac.compare_digest)
-Empêche de résoudre deux fois le même challenge pour la même équipe
-Anti-bruteforce : rate limiting (ex. 5 essais/minute/équipe), avec slowapi ou un compteur Redis
-Enregistre chaque tentative (équipe, challenge, date, succès/échec)
-
-Flags uniques par équipe (bonne idée de tes notes) :
-
-python
-import hmac, hashlib
-def team_flag(secret: bytes, team_id: int, chall_id: int) -> str:
-    h = hmac.new(secret, f"{team_id}:{chall_id}".encode(), hashlib.sha256)
-    return "CTF{" + h.hexdigest()[:32] + "}"
-
-Le service Instances injectera ce flag dans le pod, et Submissions le recalculera pour vérifier. Plus besoin de stocker les flags.
-
-Étape 1.5 : docker-compose.yml
-
-Postgres + 3 services. Utilise des healthchecks et depends_on: condition: service_healthy.
-
-✅ Critère de validation phase 1 : avec curl, tu crées une équipe, tu listes les challenges, tu soumets un flag, et le bon flag est accepté une seule fois.
-
-Phase 2 : Scoreboard, Keycloak et Frontend (2 semaines)
-Étape 2.1 : RabbitMQ + Redis
-Ajoute rabbitmq:3-management et redis:7 dans Docker Compose.
-Submissions publie l'événement flag.solved ({team_id, challenge_id, points, timestamp}) via la librairie aio-pika (ou pika).
-Étape 2.2 : Service Scoreboard
-Un consumer RabbitMQ écoute flag.solved.
-Il met à jour un Sorted Set Redis (ZINCRBY scoreboard points team_id).
-GET /scoreboard lit le classement depuis Redis.
-WebSocket /ws/scoreboard pousse les changements en temps réel (FastAPI le gère nativement).
-Garde aussi une copie persistante (Postgres) pour reconstruire Redis si besoin.
-Étape 2.3 : Keycloak
-Image quay.io/keycloak/keycloak (mode dev d'abord, avec sa base Postgres).
-Crée un realm ctf, un client ctf-frontend (public, PKCE) et deux rôles : player et admin.
-Dans chaque service FastAPI, ajoute une dépendance qui valide le JWT (librairie python-jose ou PyJWT, avec les clés JWKS de Keycloak) et vérifie le rôle.
-Routes admin (création de challenge) → rôle admin.
-
-💡 Si Keycloak te bloque, commence avec un login JWT maison très simple, puis migre. Mais garde Keycloak comme objectif, il fait partie de la valeur du projet.
-
-Étape 2.4 : Frontend React
-Vite + React + TypeScript, TanStack Query pour les appels API, React Router, Tailwind pour le style, keycloak-js pour l'auth.
-Pages : login, liste des challenges, détail + soumission de flag, scoreboard live, page équipe, panneau admin.
-Sers-le avec Nginx dans un Dockerfile multi-stage.
-Étape 2.5 : Routage
-
-Pour l'API Gateway du schéma, ne code rien de plus : Traefik fait ce travail (routage par chemin /api/teams, /api/challenges…). Chaque service valide lui-même le JWT. Tu évites un composant en plus.
-
-✅ Critère de validation phase 2 : deux navigateurs, deux équipes, tu résous un challenge et le classement bouge en direct.
-
-Phase 3 : Déploiement sur k3s avec Helm (1 à 2 semaines)
-Étape 3.1 : Installer k3s
-bash
-curl -sfL https://get.k3s.io | sh -
-sudo kubectl get nodes
-mkdir -p ~/.kube && sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
-sudo chown $USER ~/.kube/config
-
-Traefik est déjà inclus.
-
-Étape 3.2 : Registry d'images
-Simple : GitHub Container Registry (ghcr.io).
-Local : un registry Docker dans le cluster (à configurer dans /etc/rancher/k3s/registries.yaml).
-Étape 3.3 : Chart Helm
-
-Crée un chart dans deploy/helm/ctf-platform/ avec, pour chaque service :
-
-Deployment (replicas, resources.requests/limits, readinessProbe, livenessProbe)
-Service
-ConfigMap / Secret
-Ingress (ou IngressRoute Traefik) + TLS (certificat auto-signé ou cert-manager)
-values.yaml pour tout paramétrer
-
-Pour Postgres, RabbitMQ, Redis et Keycloak, utilise les charts Bitnami comme dépendances Helm (inutile de les écrire toi-même). Pour le stockage, k3s fournit local-path.
-
-Ajoute les probes partout : elles servent à l'auto-guérison et à la résilience de ton schéma.
-
-Étape 3.4 : HPA
-yaml
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
-spec:
-  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: submissions}
-  minReplicas: 2
-  maxReplicas: 6
-  metrics:
-  - type: Resource
-    resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}
-
-Il nécessite des resources.requests définies, et metrics-server (inclus dans k3s).
-
-✅ Critère de validation phase 3 : helm install depuis zéro et la plateforme marche. Tu tues un pod et il revient tout seul.
-
-Phase 4 : Service Instances et isolation (2 à 3 semaines)
-
-C'est la partie la plus intéressante et la plus risquée du projet.
-
-Étape 4.1 : Le namespace challenges
-bash
-kubectl create namespace challenges
-kubectl label ns challenges pod-security.kubernetes.io/enforce=restricted
-Étape 4.2 : Les 3 challenges
-
-Une image Docker par challenge, volontairement vulnérable, dans challenges/ :
-
-web-sqli : petite app Flask avec SQLite, login vulnérable à l'injection SQL. Le flag est dans une table.
-web-xss : app avec un champ réfléchi, et le flag est dans un cookie ou une page admin simulée.
-crypto-basic : un script ou une page qui donne un texte chiffré en XOR ou César, à casser.
-
-Chaque image : non-root, système de fichiers en lecture seule si possible, flag lu depuis la variable d'environnement FLAG.
-
-Étape 4.3 : NetworkPolicy « deny all »
-yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata: {name: default-deny-all, namespace: challenges}
-spec:
-  podSelector: {}
-  policyTypes: [Ingress, Egress]
-
-Puis ouvre le strict minimum :
-
-Ingress : seulement depuis Traefik (namespace kube-system), sur le port du challenge.
-Egress : rien (ou seulement le DNS si nécessaire). Un pod vulnérable ne doit pas pouvoir joindre Postgres, l'API K8s ni Internet.
-
-⚠️ k3s inclut un contrôleur de NetworkPolicy (kube-router), donc elles sont appliquées. Vérifie quand même avec un test réel.
-
-Étape 4.4 : RBAC pour le service Instances
-yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata: {name: instances-manager, namespace: challenges}
-rules:
-- apiGroups: [""]
-  resources: ["pods", "services"]
-  verbs: ["create", "get", "list", "delete"]
-
-Plus un RoleBinding vers le ServiceAccount du service Instances. Un Role (pas un ClusterRole) limite les droits au namespace challenges.
-
-Étape 4.5 : Le service Instances
-Librairie kubernetes (client Python officiel), avec config.load_incluster_config().
-POST /instances {challenge_id} :
-Vérifie que l'équipe n'a pas déjà une instance (limite : 1 à 2 par équipe).
-Calcule le flag d'équipe (HMAC).
-Crée un Pod avec le securityContext durci et un Service.
-Étiquette avec team, challenge, expires-at.
-Renvoie l'URL.
-DELETE /instances/{id}
-Nettoyage : une tâche de fond (ou un CronJob) supprime les pods dont expires-at est dépassé (30 min).
-
-Securitycontext du pod de challenge :
-
-yaml
-automountServiceAccountToken: false
-securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
-containers:
-- securityContext:
-    allowPrivilegeEscalation: false
-    readOnlyRootFilesystem: true
-    capabilities: {drop: ["ALL"]}
-  resources:
-    limits: {cpu: "250m", memory: "128Mi"}
-Étape 4.6 : ResourceQuota
-yaml
-apiVersion: v1
-kind: ResourceQuota
-metadata: {name: challenges-quota, namespace: challenges}
-spec:
-  hard: {pods: "40", requests.cpu: "4", requests.memory: 4Gi}
-Étape 4.7 : gVisor (optionnel)
-
-À faire seulement à la fin, car il demande une configuration de containerd et une RuntimeClass.
-
-✅ Critère de validation phase 4 : tu lances une instance depuis le frontend, tu exploites la faille, tu trouves le flag, il est accepté, et le pod disparaît après 30 min.
-
-Phase 5 : CI/CD, monitoring et tests d'attaque (2 semaines)
-Étape 5.1 : GitHub Actions
-
-Un workflow par service (ou une matrice) :
-
-push → tests (pytest) → Semgrep (SAST) → Gitleaks → docker build → Trivy (scan image) → push registry
-Fais échouer le pipeline sur les vulnérabilités critiques.
-Pour les images des challenges vulnérables, mets Trivy en mode « informatif » (elles sont vulnérables exprès).
-Étape 5.2 : Argo CD (GitOps)
-Installe Argo CD dans le namespace argocd.
-Crée une Application qui pointe vers deploy/helm/ dans ton dépôt.
-Le CI met à jour le tag d'image dans values.yaml, et Argo CD déploie automatiquement (automated sync + selfHeal).
-Il est recommandé d'avoir un second dépôt (ou dossier) de configuration pour séparer code et déploiement, mais un seul dépôt suffit pour commencer.
-Étape 5.3 : Observabilité
-kube-prometheus-stack (Helm) : Prometheus + Grafana + Alertmanager en une installation.
-Loki + Promtail (ou Grafana Alloy) pour les logs.
-Tempo : à garder pour la fin ; c'est optionnel et demande d'instrumenter le code avec OpenTelemetry.
-Dans FastAPI, expose /metrics avec prometheus-fastapi-instrumentator.
-Dashboards utiles : requêtes par service, erreurs, soumissions de flags, nombre de pods de challenge, usage CPU/RAM.
-Étape 5.4 : Tests d'attaque (le but sécurité du projet)
-
-Depuis un pod de challenge compromis, vérifie que tout échoue :
-
-Joindre Postgres, RabbitMQ ou le service Teams : bloqué par NetworkPolicy.
-Appeler l'API Kubernetes (curl https://kubernetes.default.svc) : pas de token, donc refusé.
-Écrire sur le disque : read-only.
-Passer root ou utiliser privileged : refusé par Pod Security.
-Scanner le réseau interne : rien d'accessible.
-
-Côté plateforme :
-
-Bruteforce de flags : le rate limiting bloque.
-Accès à une route admin avec un token player : 403.
-Tester un flag d'une autre équipe : refusé.
-
-Outils : nmap, curl, kube-bench, kubescape ou kube-hunter pour auditer le cluster. Documente les résultats avec des captures (excellent pour un rapport ou un portfolio).
-
-Ordre de priorité, en résumé
-Dépôt + outils
-Challenges → Teams → Submissions (Compose)
-RabbitMQ → Scoreboard (Redis, WebSocket)
-Keycloak → Frontend
-k3s + Helm + HPA
-Challenges vulnérables + NetworkPolicy + RBAC
-Service Instances
-CI/CD + Argo CD
-Prometheus/Grafana/Loki
-Tests d'attaque + documentation
-Bonus : Tempo, gVisor, plus de challenges
-Pièges fréquents
-Écrire du YAML Kubernetes avant que Docker Compose marche : fais d'abord marcher l'application.
-Flags en clair dans la base ou dans Git : à proscrire.
-Donner un ClusterRole à Instances : toujours un Role limité.
-Oublier les resources.limits : un pod de challenge peut faire tomber le nœud.
-Exposer la plateforme sur Internet : garde-la en LAN/VPN.
-Ne pas documenter : tiens un docs/ avec schémas, décisions et résultats de tests.
+# ☁️ Cloud-Native CTF Platform
+
+A scalable, secure, and cloud-native Capture The Flag (CTF) platform built using microservices, Docker, Kubernetes, and DevSecOps practices.
+
+## 📌 Overview
+
+The Cloud-Native CTF Platform is a web-based cybersecurity training environment that allows users to participate in Capture The Flag competitions, solve security challenges, collaborate in teams, and compete through a real-time scoreboard.
+
+The platform follows a microservices architecture and leverages Kubernetes to dynamically deploy isolated challenge environments. Each team can launch its own challenge instances, interact with intentionally vulnerable applications, and submit flags to earn points.
+
+Security, scalability, isolation, and automation are fundamental principles of the project.
+
+## 🎯 Project Objectives
+
+- Design and implement a cloud-native microservices architecture.
+- Containerize application services using Docker.
+- Orchestrate services and challenge instances using Kubernetes.
+- Implement secure authentication and role-based access control.
+- Dynamically provision and terminate isolated challenge environments.
+- Implement real-time scoring and event-driven communication.
+- Automate testing, security scanning, and deployment through CI/CD.
+- Monitor application performance and infrastructure health.
+
+## 🏗️ Architecture
+
+The platform is organized into independent microservices communicating through REST APIs and asynchronous messaging.
+
+### Core Components
+
+| Component | Responsibility |
+|---|---|
+| API Gateway | Routes incoming requests to backend services |
+| Authentication Service | User authentication and authorization |
+| Challenges Service | Challenge creation and management |
+| Teams Service | Team creation and membership management |
+| Submissions Service | Flag validation and submission tracking |
+| Scoreboard Service | Real-time rankings and scoring |
+| Instances Service | Dynamic Kubernetes challenge provisioning |
+| Notification Service | Event and notification management |
+
+### Infrastructure Architecture
+
+- **Frontend:** React + TypeScript
+- **Backend:** Python + FastAPI
+- **Database:** PostgreSQL
+- **Message Broker:** RabbitMQ
+- **Cache:** Redis
+- **Authentication:** Keycloak
+- **Containerization:** Docker
+- **Orchestration:** Kubernetes (k3s)
+- **Package Management:** Helm
+- **CI/CD:** GitHub Actions
+- **GitOps:** Argo CD
+- **Monitoring:** Prometheus + Grafana
+- **Logging:** Loki
+
+## 🚀 Main Features
+
+### 1. User Authentication and Authorization
+- Secure user authentication using Keycloak.
+- JWT-based authentication.
+- Role-Based Access Control (RBAC).
+- Separate administrator and player permissions.
+
+### 2. Challenge Management
+- Browse available cybersecurity challenges.
+- Organize challenges by category and difficulty.
+- Support web exploitation, cryptography, and other security topics.
+- Secure flag verification using HMAC-based mechanisms.
+
+### 3. Team Management
+- Create and manage teams.
+- Invite members using invitation codes.
+- Track team progress and achievements.
+
+### 4. Dynamic Challenge Instances
+- Provision isolated challenge environments on demand.
+- Deploy challenge containers as Kubernetes Pods.
+- Generate team-specific flags.
+- Automatically terminate expired instances.
+- Apply CPU and memory resource limits.
+
+### 5. Real-Time Scoreboard
+- Track team scores.
+- Publish successful submissions through RabbitMQ.
+- Store and update rankings using Redis.
+- Deliver real-time scoreboard updates through WebSockets.
+
+## 🔐 Security Architecture
+
+Security is integrated throughout the platform.
+
+| Security Mechanism | Implementation |
+|---|---|
+| Authentication | Keycloak + JWT |
+| Authorization | Role-Based Access Control |
+| Flag Protection | HMAC-SHA256 |
+| Brute-force Protection | Redis-based rate limiting |
+| Container Security | Non-root containers |
+| Privilege Restrictions | Restricted security contexts |
+| Network Isolation | Kubernetes NetworkPolicies |
+| Kubernetes Permissions | Namespace-scoped RBAC |
+| Resource Protection | ResourceQuota and CPU/Memory limits |
+| Image Scanning | Trivy |
+| Static Analysis | Semgrep |
+| Secret Detection | Gitleaks |
+
+**Important:** Challenge environments are intentionally vulnerable and must remain isolated from the platform's internal services and external networks.
+
+## ☸️ Kubernetes Deployment
+
+The platform uses Kubernetes to manage application services and dynamically provision challenge environments.
+
+Key Kubernetes capabilities:
+
+- Deployments and Services.
+- Horizontal Pod Autoscaling (HPA).
+- Ingress and service routing.
+- ConfigMaps and Secrets.
+- Readiness and liveness probes.
+- NetworkPolicies.
+- Namespace isolation.
+- ResourceQuotas.
+- Role-Based Access Control.
+
+Helm is used to package and deploy the platform components.
+
+## 🔄 CI/CD and GitOps
+
+The automated delivery pipeline follows this workflow:
+
+1. Code pushed to GitHub.
+2. Automated unit and integration tests.
+3. Static Application Security Testing (Semgrep).
+4. Secret scanning (Gitleaks).
+5. Docker image building.
+6. Container vulnerability scanning (Trivy).
+7. Image publishing to GitHub Container Registry.
+8. Automated deployment through Argo CD.
+
+## 📊 Monitoring and Observability
+
+Prometheus and Grafana provide infrastructure and application monitoring.
+
+The platform aims to monitor:
+
+- CPU and memory consumption.
+- Kubernetes Pod health.
+- API response times.
+- Request and error rates.
+- Challenge instance availability.
+- Flag submission statistics.
+- Application logs through Loki.
+
+## 📁 Project Structure
+
+```text
+ctf-platform/
+│
+├── frontend/
+│   ├── src/
+│   ├── public/
+│   └── Dockerfile
+│
+├── services/
+│   ├── challenges/
+│   ├── teams/
+│   ├── submissions/
+│   ├── scoreboard/
+│   ├── instances/
+│   └── auth/
+│
+├── challenges/
+│   ├── web-sqli/
+│   ├── web-xss/
+│   └── crypto-basic/
+│
+├── infrastructure/
+│   ├── docker/
+│   ├── kubernetes/
+│   └── monitoring/
+│
+├── deploy/
+│   └── helm/
+│       └── ctf-platform/
+│
+├── .github/
+│   └── workflows/
+│
+├── docs/
+│   ├── architecture/
+│   ├── security/
+│   └── deployment/
+│
+├── docker-compose.yml
+├── .env.example
+├── .gitignore
+└── README.md
+```
+
+## 🛠️ Development Roadmap
+
+The project is developed incrementally to ensure that every component is tested before introducing additional infrastructure complexity.
+
+| Phase | Description | Status |
+|---|---|---|
+| 1 | Backend microservices and PostgreSQL | Planned |
+| 2 | RabbitMQ, Redis and real-time scoreboard | Planned |
+| 3 | Keycloak integration and React frontend | Planned |
+| 4 | Kubernetes deployment with Helm | Planned |
+| 5 | Dynamic challenge provisioning and isolation | Planned |
+| 6 | CI/CD and GitOps with Argo CD | Planned |
+| 7 | Monitoring and observability | Planned |
+| 8 | Security testing and hardening | Planned |
+
+## ⚙️ Getting Started
+
+### Prerequisites
+
+- Linux (Ubuntu 22.04 or 24.04 recommended).
+- Docker and Docker Compose v2.
+- Python 3.12.
+- Node.js 20+.
+- Git.
+
+Kubernetes, kubectl, and Helm will be introduced during the deployment phase.
+
+### Clone the Repository
+
+```bash
+git clone https://github.com/YOUR_USERNAME/ctf-platform.git
+
+cd ctf-platform
+```
+
+### Environment Configuration
+
+Create your local environment file:
+
+```bash
+cp .env.example .env
+```
+
+Configure the required database credentials, application secrets, and service configuration.
+
+### Start the Development Environment
+
+Once Docker Compose configuration and application services are implemented:
+
+```bash
+docker compose up --build -d
+```
+
+Check running containers:
+
+```bash
+docker compose ps
+```
+
+View application logs:
+
+```bash
+docker compose logs -f
+```
+
+*Note: The commands above assume the corresponding services and Docker Compose configuration have been implemented.*
+
+## 🧪 Testing
+
+The project uses automated testing to validate application functionality and security.
+
+- **pytest:** Backend unit and integration tests.
+- **httpx:** API testing.
+- **Trivy:** Container image vulnerability scanning.
+- **Semgrep:** Static code analysis.
+- **Gitleaks:** Secret detection.
+- **Kubescape / kube-bench:** Kubernetes security assessment.
+
+## 🔒 Security Disclaimer
+
+This platform contains intentionally vulnerable applications designed exclusively for authorized cybersecurity training.
+
+- Deploy challenge environments only in an isolated laboratory.
+- Never expose vulnerable challenge containers directly to the public Internet.
+- Restrict network communication between challenge environments and platform infrastructure.
+- Never commit credentials, private keys, or sensitive configuration files.
+- Apply resource limits and security policies to all challenge workloads.
+
+Use this project only in environments you own or are explicitly authorized to test.
+
+## 📚 Documentation
+
+Technical documentation, architecture diagrams, deployment instructions, and security testing reports will be maintained in the `docs/` directory.
+
+## 👩‍💻 Contributors
+
+Developed as a cloud-native and cybersecurity engineering project.
+
+## 📄 License
+
+To be defined.
