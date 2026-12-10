@@ -1,0 +1,6 @@
+title = "ctf-platform gitleaks"
+[extend]
+useDefault = true
+[allowlist]
+description = "Fichiers d'exemple"
+paths = ['''\.env\.example$''']
