@@ -152,5 +152,5 @@ echo "token=ghp_$(head -c 300 /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 36)" >
 git add test-secret.txt
 git commit -m "test"        # doit être BLOQUÉ
 git reset -q test-secret.txt && rm test-secret.txt
-~~~
+
 
