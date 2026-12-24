@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Blocks any commit whose staged content contains a secret.
+# Fails closed: if gitleaks is missing, nothing gets committed unscanned.
+# Enable once per clone: git config core.hooksPath .githooks
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks is not installed, commit refused." >&2
+  exit 1
+fi
+
+# 'gitleaks protect' was replaced by 'gitleaks git' in v8.19.
+if gitleaks git --help >/dev/null 2>&1; then
+  scan=(gitleaks git --pre-commit --staged)
+else
+  scan=(gitleaks protect --staged)
+fi
+
+if ! "${scan[@]}" --config .gitleaks.toml --redact --no-banner; then
+  echo "pre-commit: secret detected or scan failed, commit refused." >&2
+  exit 1
+fi

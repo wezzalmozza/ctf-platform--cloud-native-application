@@ -58,6 +58,8 @@ put() {   # ecrit le fichier seulement s'il n'existe pas deja
 
 put .gitignore <<'EOF'
 .env
+.env.*
+!.env.example
 *.pem
 *.key
 __pycache__/
@@ -76,7 +78,8 @@ POSTGRES_PASSWORD=change-me
 POSTGRES_DB=ctf
 RABBITMQ_DEFAULT_USER=ctf
 RABBITMQ_DEFAULT_PASS=change-me
-FLAG_SECRET=change-me-long-random   # sert au HMAC des flags
+# Sert au HMAC des flags. Generer avec : openssl rand -hex 32
+FLAG_SECRET=change-me-long-random
 EOF
 
 put .gitleaks.toml <<'EOF'
@@ -84,43 +87,29 @@ title = "ctf-platform gitleaks"
 [extend]
 useDefault = true
 [allowlist]
-description = "Fichiers d'exemple"
-paths = ['''\.env\.example$''']
+description = "Valeurs d'exemple"
+regexes = ['''^change-me''']
 EOF
 
 # garder les dossiers vides dans git
 find . -type d -empty -not -path './.git/*' -exec touch {}/.gitkeep \;
 
 echo "== 4. Hook anti-secrets (Gitleaks) =="
-HOOKS="$(git rev-parse --git-path hooks)"
-mkdir -p "$HOOKS"
-if [ -e "$HOOKS/pre-commit" ]; then
-  echo "  hook pre-commit deja present : conserve"
+if [ -f .githooks/pre-commit ]; then
+  chmod +x .githooks/pre-commit
+  git config core.hooksPath .githooks
+  echo "  hook active (.githooks/pre-commit)"
 else
-  cat > "$HOOKS/pre-commit" <<'EOF'
-#!/usr/bin/env bash
-if command -v gitleaks >/dev/null 2>&1; then
-  gitleaks protect --staged --config .gitleaks.toml --redact || {
-    echo "Commit bloque : secret detecte"; exit 1; }
-else
-  echo "gitleaks absent : verification des secrets ignoree"
-fi
-EOF
-  chmod +x "$HOOKS/pre-commit"
-  echo "  hook installe"
+  echo "  ERREUR : .githooks/pre-commit introuvable"; missing=1
 fi
 
-echo "== 5. Commit local =="
-git add -A
-if git diff --cached --quiet; then
-  echo "  rien a commiter"
-else
-  git commit -q -m "chore: structure initiale (etape 0)" && echo "  commit cree (a pousser avec : git push)"
-fi
+echo "== 5. Etat du depot =="
+# Pas de commit automatique : verifier les changements avant de les ajouter.
+git status --short
 
 echo
 if [ "$missing" -eq 1 ]; then
-  echo "Des outils manquent : installe-les puis relance le script (il est relancable sans risque)."
-else
-  echo "Etape 0 terminee. Fais : git push"
+  echo "Etape 0 incomplete : corrige les points ci-dessus puis relance le script."
+  exit 1
 fi
+echo "Installation terminee. Verifie avec : ./scripts/verify-phase0.sh"
