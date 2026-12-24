@@ -1,0 +1,45 @@
+# Compose routing. Static file rather than the Docker provider, which would need
+# access to the Docker socket (equivalent to root on the host).
+http:
+  middlewares:
+    strip-api:
+      stripPrefix:
+        prefixes: ["/api"]
+
+  routers:
+    teams:
+      rule: PathPrefix(`/api/teams`)
+      middlewares: [strip-api]
+      service: teams
+    challenges:
+      rule: PathPrefix(`/api/challenges`)
+      middlewares: [strip-api]
+      service: challenges
+    submissions:
+      rule: PathPrefix(`/api/submissions`)
+      middlewares: [strip-api]
+      service: submissions
+    scoreboard:
+      rule: PathPrefix(`/api/scoreboard`) || PathPrefix(`/api/ws/scoreboard`)
+      middlewares: [strip-api]
+      service: scoreboard
+    keycloak:
+      rule: PathPrefix(`/auth`)
+      service: keycloak
+    frontend:
+      rule: PathPrefix(`/`)
+      service: frontend
+
+  services:
+    teams:
+      loadBalancer: { servers: [{ url: "http://teams:8000" }] }
+    challenges:
+      loadBalancer: { servers: [{ url: "http://challenges:8000" }] }
+    submissions:
+      loadBalancer: { servers: [{ url: "http://submissions:8000" }] }
+    scoreboard:
+      loadBalancer: { servers: [{ url: "http://scoreboard:8000" }] }
+    keycloak:
+      loadBalancer: { servers: [{ url: "http://keycloak:8080" }] }
+    frontend:
+      loadBalancer: { servers: [{ url: "http://frontend:8080" }] }

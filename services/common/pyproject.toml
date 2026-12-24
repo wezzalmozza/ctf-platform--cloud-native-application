@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ctf-common"
+version = "0.1.0"
+description = "Code every service must agree on: JWT checks, flag derivation, database access"
+requires-python = ">=3.12"
+dependencies = ["fastapi", "httpx", "pydantic-settings", "pyjwt[crypto]", "sqlalchemy"]
+
+[tool.setuptools]
+packages = ["ctf_common"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

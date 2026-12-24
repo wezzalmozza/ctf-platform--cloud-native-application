@@ -1,0 +1,4 @@
+-r requirements.txt
+-e ../common
+httpx2==2.18.2
+pytest==9.2.0
