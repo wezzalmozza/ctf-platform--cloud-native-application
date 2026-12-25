@@ -1,6 +1,8 @@
 """Small client for the local platform, used by the other scripts (standard library only)."""
 
 import json
+import os
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,7 +17,21 @@ def load_env() -> dict[str, str]:
 
 
 ENV = load_env()
-URL = ENV["PUBLIC_URL"]
+# CTF_URL selects another deployment, such as k3s.
+URL = os.environ.get("CTF_URL", ENV["PUBLIC_URL"])
+
+
+# Browsers send *.localhost to this machine by themselves; Python does not.
+_getaddrinfo = socket.getaddrinfo
+
+
+def _resolve(host, *args, **kwargs):
+    if isinstance(host, str) and host.endswith(".localhost"):
+        host = "127.0.0.1"
+    return _getaddrinfo(host, *args, **kwargs)
+
+
+socket.getaddrinfo = _resolve
 
 
 def request(method: str, path: str, token: str | None = None, body: dict | None = None):

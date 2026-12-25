@@ -1,0 +1,123 @@
+{{- range $name, $service := .Values.services }}
+{{- $image := printf "%s/%s:%s" $.Values.image.registry $name (toString $.Values.image.tag) }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: { app: {{ $name }} }
+spec:
+  {{- if not $service.autoscaling }}
+  replicas: 1
+  {{- end }}
+  selector:
+    matchLabels: { app: {{ $name }} }
+  template:
+    metadata:
+      labels: { app: {{ $name }} }
+    spec:
+      serviceAccountName: {{ $name }}
+      # Only Instances calls the Kubernetes API.
+      automountServiceAccountToken: {{ eq $name "instances" }}
+      enableServiceLinks: false
+      securityContext: {{- include "ctf.podSecurity" 10001 | nindent 8 }}
+      {{- if $service.database }}
+      initContainers:
+        - name: migrate
+          image: {{ $image }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: [alembic, upgrade, head]
+          env: {{- include "ctf.databaseEnv" (list $ $name) | nindent 12 }}
+          resources: {{- toYaml $.Values.serviceResources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            {{- include "ctf.containerSecurity" $ | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ $image }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 8000 }
+          env:
+            - { name: PYTHONUNBUFFERED, value: "1" }
+            {{- if $service.auth }}
+            - { name: OIDC_ISSUER, value: "{{ $.Values.publicUrl }}/auth/realms/ctf" }
+            - { name: OIDC_JWKS_URL, value: "http://keycloak:8080/auth/realms/ctf/protocol/openid-connect/certs" }
+            {{- end }}
+            {{- if $service.database }}
+            {{- include "ctf.databaseEnv" (list $ $name) | nindent 12 }}
+            {{- end }}
+            {{- if $service.flags }}
+            {{- include "ctf.secretEnv" (list $ "FLAG_SECRET" "FLAG_SECRET") | nindent 12 }}
+            {{- end }}
+            {{- if $service.events }}
+            {{- include "ctf.secretEnv" (list $ "REDIS_PASSWORD" "REDIS_PASSWORD") | nindent 12 }}
+            {{- include "ctf.secretEnv" (list $ "RABBITMQ_USER" "RABBITMQ_DEFAULT_USER") | nindent 12 }}
+            {{- include "ctf.secretEnv" (list $ "RABBITMQ_PASSWORD" "RABBITMQ_DEFAULT_PASS") | nindent 12 }}
+            - { name: REDIS_URL, value: "redis://:$(REDIS_PASSWORD)@redis:6379/0" }
+            - { name: RABBITMQ_URL, value: "amqp://$(RABBITMQ_USER):$(RABBITMQ_PASSWORD)@rabbitmq/" }
+            {{- end }}
+            {{- if eq $name "instances" }}
+            {{- with $.Values.instances }}
+            {{- $images := dict }}
+            {{- range .slugs }}
+            {{- $_ := set $images . (printf "%s/challenge-%s:%s" $.Values.image.registry . (toString $.Values.image.tag)) }}
+            {{- end }}
+            - { name: NAMESPACE, value: {{ .namespace | quote }} }
+            - { name: CHALLENGE_IMAGES, value: {{ toJson $images | quote }} }
+            - { name: INSTANCES_DOMAIN, value: {{ .domain | quote }} }
+            - { name: INSTANCES_URL, value: {{ .url | quote }} }
+            - { name: MAX_PER_TEAM, value: {{ .maxPerTeam | quote }} }
+            - { name: TTL_SECONDS, value: {{ .ttlSeconds | quote }} }
+            {{- end }}
+            {{- end }}
+          livenessProbe:
+            httpGet: { path: /health/live, port: http }
+            initialDelaySeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet: { path: /health/ready, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources: {{- toYaml $.Values.serviceResources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            {{- include "ctf.containerSecurity" $ | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 32Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector: { app: {{ $name }} }
+  ports:
+    - { port: 8000, targetPort: http }
+{{- with $service.autoscaling }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $name }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: {{ $name }} }
+  minReplicas: {{ .min }}
+  maxReplicas: {{ .max }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: {{ .cpu }} }
+{{- end }}
+{{- end }}

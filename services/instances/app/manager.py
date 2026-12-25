@@ -186,7 +186,7 @@ class InstanceManager:
                             requests={"cpu": "25m", "memory": "64Mi"},
                             limits={
                                 "cpu": "250m",
-                                "memory": "128Mi",
+                                "memory": "192Mi",
                                 "ephemeral-storage": "32Mi",
                             },
                         ),

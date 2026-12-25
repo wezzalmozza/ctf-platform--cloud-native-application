@@ -143,7 +143,7 @@ services:
       PUBLIC_URL: ${PUBLIC_URL}
       DEV_USER_PASSWORD: ${DEV_USER_PASSWORD:?run ./scripts/gen-env.sh}
     volumes:
-      - ./deploy/keycloak:/opt/keycloak/data/import:ro
+      - ./deploy/helm/ctf-platform/files/keycloak:/opt/keycloak/data/import:ro
     networks: [edge, data]
     healthcheck:
       # The image has no curl or wget.
@@ -177,7 +177,7 @@ services:
       KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ./deploy/postgres:/docker-entrypoint-initdb.d:ro
+      - ./deploy/helm/ctf-platform/files/postgres:/docker-entrypoint-initdb.d:ro
     networks: [data]
     healthcheck:
       # Over TCP: the temporary server used during init only listens on a socket.

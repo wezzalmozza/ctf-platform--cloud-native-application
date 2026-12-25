@@ -1,0 +1,70 @@
+# Platform namespace: everything is denied, then .Values.network is allowed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+{{- range $name, $target := .Values.network }}
+{{- $servers := list }}
+{{- range $server, $spec := $.Values.network }}
+{{- if has $name $spec.clients }}{{ $servers = append $servers $server }}{{ end }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  podSelector:
+    matchLabels: { app: {{ $name }} }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- range $target.clients }}
+        {{- if eq . "traefik" }}
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: traefik }
+        {{- else }}
+        - podSelector:
+            matchLabels: { app: {{ . }} }
+        {{- end }}
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: {{ $target.port }} }
+  {{- if or $servers (eq $name "instances") }}
+  egress:
+    {{- range $servers }}
+    - to:
+        - podSelector:
+            matchLabels: { app: {{ . }} }
+      ports:
+        - { protocol: TCP, port: {{ (index $.Values.network .).port }} }
+    {{- end }}
+    {{- if eq $name "instances" }}
+    # Kubernetes API. It runs on the node, whose address is not known in advance.
+    - ports:
+        - { protocol: TCP, port: 6443 }
+    {{- end }}
+  {{- end }}
+{{- end }}

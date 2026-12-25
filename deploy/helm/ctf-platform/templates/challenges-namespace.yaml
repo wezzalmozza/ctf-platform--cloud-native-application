@@ -1,0 +1,83 @@
+# Where the vulnerable pods run.
+{{- $namespace := .Values.instances.namespace }}
+{{- $max := int .Values.instances.maxTotal }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $namespace }}
+  labels:
+    # Kubernetes itself refuses root, privileged or host-access pods.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# No traffic in or out...
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: {{ $namespace }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# ...except from Traefik to the challenge's port. Egress stays closed, DNS included.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-traefik
+  namespace: {{ $namespace }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: traefik }
+      ports:
+        - { protocol: TCP, port: 8080 }
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: instances
+  namespace: {{ $namespace }}
+spec:
+  hard:
+    pods: {{ $max | quote }}
+    requests.cpu: {{ mul $max 25 }}m
+    requests.memory: {{ mul $max 64 }}Mi
+    limits.cpu: {{ mul $max 250 }}m
+    limits.memory: {{ mul $max 192 }}Mi
+    limits.ephemeral-storage: {{ mul $max 32 }}Mi
+    persistentvolumeclaims: "0"
+    services.nodeports: "0"
+    services.loadbalancers: "0"
+---
+# Exactly what the Instances service does, in this namespace only. Reading
+# secrets, running commands in pods or creating workloads elsewhere is refused.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: instances
+  namespace: {{ $namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, list, delete]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [create]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: instances
+  namespace: {{ $namespace }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: instances }
+subjects:
+  - { kind: ServiceAccount, name: instances, namespace: {{ .Release.Namespace }} }
