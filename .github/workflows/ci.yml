@@ -1,0 +1,143 @@
+# Tests and scans every change. On main, also publishes the images to GHCR.
+# Only GitHub's own actions are used, pinned by commit: a tag can be moved.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # A newer commit replaces a pull request's run; runs on main always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash # adds pipefail
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - run: ./scripts/run-tests.sh
+
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the whole history
+      - run: ./scripts/ci-tools.sh /tmp/bin gitleaks
+      - run: /tmp/bin/gitleaks git --config .gitleaks.toml --redact --no-banner .
+
+  code-analysis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: pipx install semgrep==1.190.0
+      # challenges/ at the root is excluded: vulnerable on purpose.
+      - run: >-
+          semgrep scan --error --severity ERROR --metrics=off
+          --config p/default --config p/python --config p/typescript --config p/dockerfile
+          --exclude challenges/web-sqli --exclude challenges/web-xss
+          --exclude challenges/crypto-basic .
+
+  helm-chart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: ./scripts/ci-tools.sh /tmp/bin helm kubeconform
+      - run: /tmp/bin/helm lint deploy/helm/ctf-platform
+      # Traefik's own resources have no public schema: skipped.
+      - run: >-
+          /tmp/bin/helm template ctf deploy/helm/ctf-platform --namespace ctf |
+          /tmp/bin/kubeconform -strict -summary -ignore-missing-schemas
+          -kubernetes-version 1.34.0
+
+  # The real application, started with Compose and used like a player would.
+  end-to-end:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: ./scripts/gen-env.sh # random secrets, for this run only
+      - run: docker compose up --build -d --wait --wait-timeout 600 traefik
+      - run: ./scripts/verify-stack.sh
+      - name: Challenges can be solved
+        run: |
+          for c in web-sqli web-xss crypto-basic; do
+            docker build -q -t "ctf-platform/challenge-$c:dev" "challenges/$c"
+          done
+          ./scripts/test-challenges.py
+      - name: Logs
+        if: failure()
+        run: docker compose ps -a && docker compose logs --tail 40
+
+  images:
+    needs: [tests, secrets, code-analysis, helm-chart, end-to-end]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: teams, context: services, dockerfile: services/teams/Dockerfile }
+          - { name: challenges, context: services, dockerfile: services/challenges/Dockerfile }
+          - { name: submissions, context: services, dockerfile: services/submissions/Dockerfile }
+          - { name: scoreboard, context: services, dockerfile: services/scoreboard/Dockerfile }
+          - { name: instances, context: services, dockerfile: services/instances/Dockerfile }
+          - { name: frontend, context: frontend, dockerfile: frontend/Dockerfile }
+          - { name: challenge-web-sqli, context: challenges/web-sqli, dockerfile: challenges/web-sqli/Dockerfile, vulnerable: true }
+          - { name: challenge-web-xss, context: challenges/web-xss, dockerfile: challenges/web-xss/Dockerfile, vulnerable: true }
+          - { name: challenge-crypto-basic, context: challenges/crypto-basic, dockerfile: challenges/crypto-basic/Dockerfile, vulnerable: true }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Build
+        env:
+          NAME: ${{ matrix.name }}
+          CONTEXT: ${{ matrix.context }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: |
+          # The commit is the tag, so a running image always leads back to its code.
+          image=ghcr.io/${GITHUB_REPOSITORY,,}/$NAME:$GITHUB_SHA
+          echo "IMAGE=$image" >>"$GITHUB_ENV"
+          docker build --pull -t "$image" -f "$DOCKERFILE" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" "$CONTEXT"
+      - run: ./scripts/ci-tools.sh /tmp/bin trivy
+      - name: Report HIGH and CRITICAL vulnerabilities
+        run: /tmp/bin/trivy image --quiet --scanners vuln --severity HIGH,CRITICAL "$IMAGE"
+      # Those without a fix yet are only reported: there is nothing to update.
+      - name: Block fixable CRITICAL vulnerabilities
+        if: ${{ !matrix.vulnerable }}
+        run: >-
+          /tmp/bin/trivy image --quiet --scanners vuln --severity CRITICAL
+          --ignore-unfixed --exit-code 1 "$IMAGE"
+      - name: Publish
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
