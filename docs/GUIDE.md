@@ -1,0 +1,1053 @@
+# Build the CTF Platform from Scratch: Complete Guide
+
+This guide rebuilds the whole project by hand, in the order a DevOps engineer would do it: prepare, develop, containerize, orchestrate, secure, verify.
+
+Every step has the same structure:
+
+- **Goal**: what you get at the end of the step
+- **Files**: what to write, with a link to the finished file in this repository
+- **Commands**: what to run
+- **Check**: how to prove it works before moving on
+- **Commit**: what to save in Git
+
+> **Golden rule:** never start a step before the previous check passes. A Kubernetes problem is much harder to debug when the application itself was never proven to work.
+
+> **Warning:** the challenges are vulnerable on purpose. Run this platform on your own machine only, never on the public Internet.
+
+## Contents
+
+1. [What you will build](#1-what-you-will-build)
+2. [How to use this guide](#2-how-to-use-this-guide)
+3. [Phase 0: Preparation](#3-phase-0-preparation)
+4. [Phase 1: Backend microservices](#4-phase-1-backend-microservices)
+5. [Phase 2: Events, login and frontend](#5-phase-2-events-login-and-frontend)
+6. [Phase 3: Challenges and the Instances service](#6-phase-3-challenges-and-the-instances-service)
+7. [Phase 4: Kubernetes with k3s and Helm](#7-phase-4-kubernetes-with-k3s-and-helm)
+8. [Phase 5: CI/CD and monitoring](#8-phase-5-cicd-and-monitoring)
+9. [Daily operations](#9-daily-operations)
+10. [Troubleshooting](#10-troubleshooting)
+11. [Security summary and known limits](#11-security-summary-and-known-limits)
+12. [How this project was really made](#12-how-this-project-was-really-made)
+13. [Final checklist](#13-final-checklist)
+
+---
+
+## 1. What you will build
+
+A Capture The Flag platform. Players form teams, start a private vulnerable application, attack it, find a flag and earn points on a live scoreboard.
+
+```mermaid
+flowchart TD
+    B[Browser] --> T[Traefik]
+    T --> F[Frontend<br/>React + Nginx]
+    T --> K[Keycloak<br/>login]
+    T --> TE[Teams]
+    T --> CH[Challenges]
+    T --> SU[Submissions]
+    T --> SC[Scoreboard]
+    T --> IN[Instances]
+    TE --> PG[(PostgreSQL)]
+    CH --> PG
+    SU --> PG
+    K --> PG
+    SU -- flag.solved --> MQ[[RabbitMQ]]
+    MQ --> SC
+    SU -- rate limit --> R[(Redis)]
+    SC --> R
+    IN --> API[Kubernetes API]
+    API --> P[Challenge pod<br/>isolated, 30 min]
+    T --> P
+```
+
+| Component | Role | Technology |
+|---|---|---|
+| Frontend | Player and admin pages | React, TypeScript, Vite, Tailwind, Nginx |
+| Keycloak | Accounts, login, `player` and `admin` roles | Keycloak 26, OIDC, JWT |
+| Teams | Teams, members, invite codes | FastAPI, PostgreSQL |
+| Challenges | Catalog of challenges | FastAPI, PostgreSQL |
+| Submissions | Checks flags, limits attempts | FastAPI, PostgreSQL, Redis, RabbitMQ |
+| Scoreboard | Live ranking | FastAPI, WebSocket, Redis, RabbitMQ |
+| Instances | Creates and deletes challenge pods | FastAPI, Kubernetes client |
+| Traefik | Single entry point, routes by path | Traefik 3 |
+
+**What happens when a player solves a challenge:**
+
+1. The player logs in through Keycloak and receives a signed token (JWT).
+2. They click **Start instance**. *Instances* creates a locked-down pod containing a flag unique to their team.
+3. They exploit the vulnerability and find the flag.
+4. They submit it. *Submissions* recomputes the expected flag and compares.
+5. *Submissions* saves the solve, then publishes a `flag.solved` event to RabbitMQ.
+6. *Scoreboard* reads the event, updates Redis and pushes the new ranking to every browser.
+7. The pod is deleted after 30 minutes.
+
+---
+
+## 2. How to use this guide
+
+**To learn (recommended):** create an empty repository and write each file yourself. Read the description first, try, then compare with the linked file. The versions in this repository are finished and tested.
+
+**To see the result first:** clone this repository, install the tools from [step 0.1](#01-install-the-tools), then run:
+
+```bash
+./step0-setup.sh                 # checks the tools, enables the Git hook
+./scripts/gen-env.sh             # creates .env with random secrets
+./scripts/k3s-install.sh         # installs k3s and Helm (asks for sudo)
+./scripts/k8s-deploy.sh          # builds and deploys everything
+./scripts/verify-k8s.py          # tests everything, adds the challenges
+```
+
+**Machine:** Linux, 4 CPU, 8 GB of RAM, 40 GB of free disk. This project was built on Kali Linux with 8 CPU and 7.7 GB of RAM. With 8 GB, do not run the Compose stack and k3s at the same time.
+
+**Useful knowledge:** the Linux terminal, basic Git, basic Python, what an HTTP API is. Kubernetes concepts are explained when they appear.
+
+---
+
+## 3. Phase 0: Preparation
+
+### 0.1 Install the tools
+
+**Goal:** a working machine.
+
+```bash
+sudo apt update
+sudo apt install -y git curl python3 python3-venv python3-pip nodejs npm gitleaks docker.io docker-buildx docker-compose
+sudo systemctl enable --now docker      # start Docker now and at every boot
+sudo usermod -aG docker $USER           # use Docker without sudo
+newgrp docker                           # apply the new group in this terminal
+```
+
+These are the Kali package names; they can differ on other distributions. `newgrp` opens a new shell, so wait for the prompt before pasting anything else.
+
+> Being in the `docker` group is equivalent to being root. Only do this on your own machine.
+
+**Check:** Python must be 3.12 or later, and Node 20 or later.
+
+```bash
+docker run --rm hello-world
+docker compose version
+python3 --version
+node --version
+gitleaks version
+```
+
+### 0.2 Create the repository
+
+**Goal:** a clean structure from the first day.
+
+Create an empty repository on GitHub, then:
+
+```bash
+git clone https://github.com/<your-user>/<your-repo>.git
+cd <your-repo>
+mkdir -p services/{teams,challenges,submissions,scoreboard,instances} \
+         frontend challenges/{web-sqli,web-xss,crypto-basic} \
+         deploy/{helm,k3s,traefik} scripts docs .github/workflows .githooks
+```
+
+| Folder | Content |
+|---|---|
+| `services/` | The five Python microservices, plus their shared code in `common/` |
+| `frontend/` | The React application |
+| `challenges/` | The vulnerable applications |
+| `deploy/` | Traefik, Helm and k3s files |
+| `scripts/` | Automation: install, deploy, test |
+| `docs/` | Documentation |
+
+### 0.3 Protect your secrets before writing any code
+
+**Goal:** make it very hard to commit a password by accident. A secret pushed to GitHub must be considered stolen, even if you delete it afterwards.
+
+**Files**
+
+| File | Purpose |
+|---|---|
+| [`.gitignore`](../.gitignore) | Ignores `.env`, keys, `.venv/`, `node_modules/` |
+| [`.env.example`](../.env.example) | Lists every variable, with `change-me` as the value |
+| [`.gitleaks.toml`](../.gitleaks.toml) | Secret scanner rules; accepts only values starting with `change-me` |
+| [`.githooks/pre-commit`](../.githooks/pre-commit) | Scans every commit, and refuses it if a secret is found |
+| [`step0-setup.sh`](../step0-setup.sh) | Checks the tools, creates missing files, enables the hook |
+| [`scripts/verify-phase0.sh`](../scripts/verify-phase0.sh) | Proves that all of this works |
+
+**Design decisions**
+
+- **The hook fails closed.** If Gitleaks is not installed, the commit is refused. The first version only printed a warning and let the commit through, which protects nothing.
+- **The hook lives in `.githooks/`**, not `.git/hooks/`, because Git does not version the second one. Each person enables it once per clone.
+- **`.env.example` is scanned too.** Only the placeholder values are allowed, not the whole file.
+
+**Commands**
+
+```bash
+chmod +x .githooks/pre-commit step0-setup.sh scripts/verify-phase0.sh
+git config core.hooksPath .githooks
+./step0-setup.sh
+```
+
+**Check**
+
+```bash
+./scripts/verify-phase0.sh
+```
+
+It tests the tools, scans the Git history, then tries to commit fake tokens in a temporary repository. It must end with `Phase 0 verified.`
+
+**Commit**
+
+```bash
+git add -A
+git status              # always read this list before committing
+git commit -m "chore: project structure and secret scanning"
+git push origin main
+```
+
+If GitHub has commits that you do not have locally, run `git pull --rebase origin main` before pushing.
+
+---
+
+## 4. Phase 1: Backend microservices
+
+### 1.1 Generate the secrets
+
+**Goal:** a `.env` file with strong random passwords that you never type yourself.
+
+**Files:** [`.env.example`](../.env.example), [`scripts/gen-env.sh`](../scripts/gen-env.sh)
+
+The script copies each variable and replaces `change-me` with 32 random bytes. If `.env` already exists, it only adds missing variables.
+
+```bash
+chmod +x scripts/*.sh
+./scripts/gen-env.sh
+```
+
+**Check**
+
+```bash
+ls -l .env                    # must show -rw------- (only you can read it)
+git check-ignore .env         # must print .env
+```
+
+### 1.2 PostgreSQL: one database per service
+
+**Goal:** four isolated databases in one PostgreSQL server.
+
+**Files**
+
+| File | Purpose |
+|---|---|
+| [`deploy/helm/ctf-platform/files/postgres/10-create-databases.sh`](../deploy/helm/ctf-platform/files/postgres/10-create-databases.sh) | Creates a user and a database for each service |
+| [`docker-compose.yml`](../docker-compose.yml) | Start with the `postgres` service, the `data` network and the volume |
+
+**Design decisions**
+
+- Each service has its own user, and `REVOKE ALL ... FROM PUBLIC` stops it from opening another service's database. If Teams is hacked, the submissions stay safe.
+- The `data` network is `internal: true`: databases cannot be reached from outside or call out.
+- The script is in the Helm chart folder because Compose and Kubernetes share the same file.
+
+```bash
+docker compose up -d --wait postgres
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\l"'
+```
+
+**Check:** the list contains `teams_db`, `challenges_db`, `submissions_db` and `keycloak_db`.
+
+> The script runs only when the volume is empty. After changing it, or the database passwords, run `docker compose down -v`, which **erases all local data**.
+
+### 1.3 The shared library
+
+**Goal:** write once the code on which all services must agree.
+
+**Files** in [`services/common/`](../services/common)
+
+| File | Purpose |
+|---|---|
+| [`ctf_common/auth.py`](../services/common/ctf_common/auth.py) | Verifies the JWT, checks the `player` or `admin` role |
+| [`ctf_common/flags.py`](../services/common/ctf_common/flags.py) | Computes and checks the flags |
+| [`ctf_common/db.py`](../services/common/ctf_common/db.py) | Database connection |
+| [`ctf_common/health.py`](../services/common/ctf_common/health.py) | `/health/live` and `/health/ready` routes, logging |
+| [`ctf_common/clients.py`](../services/common/ctf_common/clients.py) | Calls between services, using the player's own token |
+| [`ctf_common/testing.py`](../services/common/ctf_common/testing.py) | Helpers for the tests |
+| [`pyproject.toml`](../services/common/pyproject.toml) | Makes it an installable Python package |
+| [`tests/`](../services/common/tests) | Tests for the token and flag code |
+
+**The most important idea of the project: flags are never stored.** Each flag is computed from a secret, the team and the challenge:
+
+```python
+digest = hmac.new(secret, f"{team_id}:{challenge_id}".encode(), hashlib.sha256)
+return f"CTF{{{digest.hexdigest()[:32]}}}"
+```
+
+A stolen database therefore contains no flags, and a flag shared with another team is worthless to them. The comparison uses `hmac.compare_digest`, which always takes the same time, so response times reveal nothing.
+
+**When checking a JWT, verify everything:** the signature, the issuer, the audience and the expiry. Fix the algorithm (`algorithms=["RS256"]`), so that the token cannot choose its own.
+
+**Two health routes, two meanings:**
+
+| Route | Question | If it fails, Kubernetes... |
+|---|---|---|
+| `/health/live` | Is the process alive? | restarts the container |
+| `/health/ready` | Are its dependencies reachable? | stops sending it traffic |
+
+### 1.4 The Challenges service
+
+**Goal:** a catalog that players read and admins manage.
+
+| Route | Who | Purpose |
+|---|---|---|
+| `GET /challenges` | player | List active challenges, with optional filters |
+| `GET /challenges/{id}` | player | Read one |
+| `POST /challenges` | admin | Create |
+| `PATCH /challenges/{id}` | admin | Show or hide |
+
+**Files** in [`services/challenges/`](../services/challenges), in the order to write them
+
+| File | Purpose |
+|---|---|
+| [`requirements.txt`](../services/challenges/requirements.txt), [`requirements-dev.txt`](../services/challenges/requirements-dev.txt) | Exact dependency versions |
+| [`app/models.py`](../services/challenges/app/models.py) | Database table |
+| [`app/schemas.py`](../services/challenges/app/schemas.py) | Validation of incoming and outgoing data |
+| [`app/main.py`](../services/challenges/app/main.py) | Routes |
+| [`alembic.ini`](../services/challenges/alembic.ini), [`migrations/`](../services/challenges/migrations) | Versioned creation of the tables |
+| [`tests/test_challenges.py`](../services/challenges/tests/test_challenges.py), [`pytest.ini`](../services/challenges/pytest.ini) | Tests |
+| [`Dockerfile`](../services/challenges/Dockerfile), [`services/.dockerignore`](../services/.dockerignore) | Image |
+
+Also create an empty `app/__init__.py`, so Python treats the folder as a package. Every service needs one.
+
+**Design decisions**
+
+- Unknown fields are rejected (`extra="forbid"`). Sending a `flag` by mistake gives a clear error.
+- A hidden challenge answers `404`, exactly like a missing one, so players cannot detect it.
+- `slug` is the name of the image that the Instances service will launch.
+
+**The Dockerfile pattern**, identical for all services:
+
+1. Start from a small image (`python:3.12-slim`).
+2. Install the dependencies before copying the code, so Docker reuses that layer when only the code changes.
+3. Copy only what is needed.
+4. Switch to a normal user (`USER 10001`), never root.
+
+The build context is `services/`, not `services/challenges/`, because the image also needs `common/`.
+
+### 1.5 The Teams service
+
+**Goal:** players create a team, invite others and leave.
+
+| Route | Purpose |
+|---|---|
+| `POST /teams` | Create a team; the creator becomes its owner |
+| `POST /teams/join` | Join with an invite code |
+| `GET /teams/me` | My team, including the invite code |
+| `GET /teams/{id}` | Any team, without the invite code |
+| `DELETE /teams/me/members/{user_id}` | Leave, or remove a member if you are the owner |
+
+**Files:** [`services/teams/`](../services/teams), with the same structure as Challenges. Main files: [`app/main.py`](../services/teams/app/main.py), [`app/models.py`](../services/teams/app/models.py), [`app/schemas.py`](../services/teams/app/schemas.py), [migration](../services/teams/migrations/versions/0001_create_teams.py), [tests](../services/teams/tests/test_teams.py).
+
+**Design decisions**
+
+- The user's id is the primary key of `members`, so the database itself guarantees one team per user.
+- Joining locks the team row (`with_for_update`). Without it, two people joining at the same instant could exceed the limit of 5.
+- The invite code changes when someone leaves, so they cannot come back with the old one.
+
+### 1.6 The Submissions service
+
+**Goal:** check flags, prevent guessing, count each solve once.
+
+| Route | Purpose |
+|---|---|
+| `POST /submissions` | Submit a flag |
+| `GET /submissions` | My team's attempts |
+| `GET /submissions/solved` | Challenges my team has solved |
+
+**Files** in [`services/submissions/`](../services/submissions)
+
+| File | Purpose |
+|---|---|
+| [`app/main.py`](../services/submissions/app/main.py) | Routes |
+| [`app/models.py`](../services/submissions/app/models.py) | `attempts` and `solves` tables |
+| [`app/ratelimit.py`](../services/submissions/app/ratelimit.py) | 5 attempts per minute per team, counted in Redis |
+| [`app/outbox.py`](../services/submissions/app/outbox.py) | Publishes solves to RabbitMQ |
+| [`migrations/versions/0001_create_submissions.py`](../services/submissions/migrations/versions/0001_create_submissions.py) | Tables |
+| [`tests/test_submissions.py`](../services/submissions/tests/test_submissions.py) | Tests |
+
+**Design decisions**
+
+- **One solve per team:** a unique constraint in the database, not just a check in Python. Two teammates submitting at the same instant still count once.
+- **The rate limit fails closed:** if Redis is down, submissions are refused. Otherwise, an outage would allow unlimited guessing.
+- **Transactional outbox:** the solve is first saved in PostgreSQL with `published = false`; a background task then sends it to RabbitMQ and marks it. If RabbitMQ is down, points arrive late but are never lost.
+
+### 1.7 Check Phase 1
+
+**Unit tests** need no container. [`scripts/run-tests.sh`](../scripts/run-tests.sh) creates `.venv`, installs the dependencies and tests every service. While you have written only some of them, shorten its `services=(...)` list.
+
+```bash
+./scripts/run-tests.sh
+```
+
+**Migrations** must create exactly the tables that the models describe:
+
+```bash
+cd services/teams                # then the same in challenges and submissions
+export DATABASE_URL=sqlite:////tmp/check-teams.db
+../../.venv/bin/alembic upgrade head
+../../.venv/bin/alembic check    # "No new upgrade operations detected."
+unset DATABASE_URL; rm /tmp/check-teams.db
+cd ../..
+```
+
+**Containers:** add the `teams`, `challenges` and `submissions` services to [`docker-compose.yml`](../docker-compose.yml), with their `*-migrate` containers, plus `redis` and `rabbitmq`. The shared blocks at the top of the file (`x-hardening`, `x-service`, `x-migrate`) avoid repeating the configuration.
+
+```bash
+docker compose config -q                                    # syntax check
+docker compose up --build -d --wait teams challenges submissions
+docker compose ps -a
+```
+
+The services must be `healthy`. The `*-migrate` containers must be `Exited (0)`: they create the tables, then stop. You cannot call the API yet, because the login arrives in the next phase.
+
+**Commit**
+
+```bash
+git add -A && git status         # .env and .venv must NOT be listed
+git commit -m "feat: add teams, challenges and submissions services"
+```
+
+---
+
+## 5. Phase 2: Events, login and frontend
+
+### 2.1 The Scoreboard service
+
+**Goal:** a ranking that updates live in the browser.
+
+**Files** in [`services/scoreboard/`](../services/scoreboard)
+
+| File | Purpose |
+|---|---|
+| [`app/consumer.py`](../services/scoreboard/app/consumer.py) | Reads `flag.solved` events from RabbitMQ |
+| [`app/ranking.py`](../services/scoreboard/app/ranking.py) | Stores and sorts the scores in Redis |
+| [`app/live.py`](../services/scoreboard/app/live.py) | Sends the ranking to connected browsers |
+| [`app/main.py`](../services/scoreboard/app/main.py) | `GET /scoreboard` and WebSocket `/ws/scoreboard` |
+| [`tests/test_scoreboard.py`](../services/scoreboard/tests/test_scoreboard.py) | Tests |
+
+**Design decisions**
+
+- RabbitMQ can deliver the same message twice. A small Lua script in Redis records the event id and adds the points in one atomic operation, so each event counts once.
+- The message is acknowledged only after Redis has it. If the service crashes before that, RabbitMQ sends it again.
+- Redis pub/sub tells every replica to refresh its own browsers, so the service can run in several copies.
+- On equal points, the team that got there first is ahead.
+- The scoreboard is public on purpose: it only shows team names and points.
+
+### 2.2 Keycloak
+
+**Goal:** real accounts and roles, without writing any password code.
+
+**File:** [`deploy/helm/ctf-platform/files/keycloak/ctf-realm.json`](../deploy/helm/ctf-platform/files/keycloak/ctf-realm.json), imported at the first start. It contains:
+
+| Element | Detail |
+|---|---|
+| Realm | `ctf`: open registration, brute-force protection, passwords of 10 characters or more |
+| Roles | `player` (given to every account), `admin` (includes `player`) |
+| Client `ctf-frontend` | For the browser. Public client with PKCE, because a browser cannot keep a secret |
+| Client `ctf-dev-cli` | For the test scripts only: login with a password |
+| Audience `ctf-api` | Added to tokens, and required by the services |
+| Test users | `player1`, `player2`, `ctfadmin`; password = `DEV_USER_PASSWORD` in `.env` |
+
+Then add the `keycloak` service to [`docker-compose.yml`](../docker-compose.yml).
+
+> **Classic trap: two addresses for Keycloak.** The browser uses the public one, which is written in the token (`OIDC_ISSUER`). The services download the keys through the internal one (`OIDC_JWKS_URL`). Mixing them up makes every token invalid.
+
+### 2.3 Traefik
+
+**Goal:** a single entry point, on `http://localhost:8000`.
+
+**File:** [`deploy/traefik/routes.yml`](../deploy/traefik/routes.yml), and the `traefik` service in [`docker-compose.yml`](../docker-compose.yml)
+
+| Path | Goes to |
+|---|---|
+| `/api/teams`, `/api/challenges`, `/api/submissions` | The service of the same name |
+| `/api/scoreboard`, `/api/ws/scoreboard` | Scoreboard |
+| `/auth` | Keycloak |
+| everything else | Frontend |
+
+`stripPrefix` removes `/api`, so the services do not need to know about it.
+
+**Design decision:** the routes are in a static file. Traefik's Docker provider would need access to the Docker socket, which amounts to giving it root on your machine.
+
+### 2.4 The frontend
+
+**Goal:** pages for challenges, team, scoreboard and administration.
+
+To start from nothing:
+
+```bash
+cd frontend
+npm init -y
+npm pkg set type=module
+npm install react react-dom react-router @tanstack/react-query keycloak-js
+npm install -D typescript vite @vitejs/plugin-react tailwindcss @tailwindcss/vite @types/react @types/react-dom
+cd ..
+```
+
+Then copy the `scripts` section from the finished [`package.json`](../frontend/package.json). Commit `package-lock.json`: `npm ci` needs it to install exactly the same versions.
+
+**Files** in [`frontend/`](../frontend)
+
+| File | Purpose |
+|---|---|
+| [`index.html`](../frontend/index.html), [`vite.config.ts`](../frontend/vite.config.ts), [`tsconfig.json`](../frontend/tsconfig.json) | Project configuration |
+| [`src/auth.ts`](../frontend/src/auth.ts) | Keycloak connection |
+| [`src/api.ts`](../frontend/src/api.ts) | API calls, with the token renewed automatically |
+| [`src/main.tsx`](../frontend/src/main.tsx), [`src/App.tsx`](../frontend/src/App.tsx) | Entry point, navigation |
+| [`src/index.css`](../frontend/src/index.css) | Styles |
+| [`src/pages/ChallengesPage.tsx`](../frontend/src/pages/ChallengesPage.tsx) | List, flag form, start and stop an instance |
+| [`src/pages/TeamPage.tsx`](../frontend/src/pages/TeamPage.tsx) | Create, join, leave |
+| [`src/pages/ScoreboardPage.tsx`](../frontend/src/pages/ScoreboardPage.tsx) | Live ranking |
+| [`src/pages/AdminPage.tsx`](../frontend/src/pages/AdminPage.tsx) | Challenge management |
+| [`nginx.conf`](../frontend/nginx.conf) | Serves the site with security headers |
+| [`Dockerfile`](../frontend/Dockerfile), [`.dockerignore`](../frontend/.dockerignore) | Build with Node, then serve with Nginx |
+
+**Design decisions**
+
+- Two-stage image: Node builds the site, and only the result is copied into a small Nginx image, which runs as a normal user.
+- Hiding the Admin tab is only cosmetic. The real check is in the services, because anyone can modify what runs in their browser.
+
+**Check**
+
+```bash
+cd frontend && npm run build && cd ..
+```
+
+### 2.5 Run and verify the whole stack
+
+**Files**
+
+| File | Purpose |
+|---|---|
+| [`scripts/ctf_dev.py`](../scripts/ctf_dev.py) | Small API client used by the other scripts |
+| [`scripts/smoke-test.py`](../scripts/smoke-test.py) | Plays a complete user journey through Traefik |
+| [`scripts/verify-stack.sh`](../scripts/verify-stack.sh) | Database isolation, container hardening, then the smoke test |
+| [`scripts/seed-challenges.py`](../scripts/seed-challenges.py) | Adds the three challenges to the catalog |
+
+```bash
+chmod +x scripts/*.sh scripts/*.py
+docker compose down -v                              # ERASES local data: clean start
+docker compose up --build -d --wait traefik         # starts everything it depends on
+./scripts/verify-stack.sh
+./scripts/seed-challenges.py
+```
+
+**Check:** the verification ends with `Stack verified.` It proves, among other things, that:
+
+- each database user is refused by the other databases;
+- containers are not root and their filesystem is read-only;
+- anonymous users get `401`, and a player calling an admin route gets `403`;
+- another team's flag is refused, and the sixth attempt in a minute is blocked;
+- points travel through RabbitMQ to the scoreboard.
+
+**Try it in the browser:** open <http://localhost:8000> and log in as `player1`. To see the password:
+
+```bash
+grep DEV_USER_PASSWORD .env
+```
+
+**Try the API by hand:**
+
+```bash
+URL=http://localhost:8000        # on k3s: http://ctf.localhost:30080
+PASSWORD=$(grep '^DEV_USER_PASSWORD=' .env | cut -d= -f2-)
+TOKEN=$(curl -s "$URL/auth/realms/ctf/protocol/openid-connect/token" \
+  -d grant_type=password -d client_id=ctf-dev-cli -d username=player1 \
+  --data-urlencode "password=$PASSWORD" |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+
+curl -s -o /dev/null -w '%{http_code}\n' "$URL/api/challenges"       # 401: no token
+curl -s -H "Authorization: Bearer $TOKEN" "$URL/api/challenges"      # the catalog
+```
+
+The token expires after 5 minutes.
+
+**Commit**
+
+```bash
+git add -A && git status
+git commit -m "feat: add scoreboard, login, frontend and local stack"
+git push origin main
+```
+
+---
+
+## 6. Phase 3: Challenges and the Instances service
+
+### 3.1 The three vulnerable applications
+
+**Goal:** three small images, each with one intentional vulnerability.
+
+They all follow the same contract, so the platform can launch any of them the same way:
+
+- listens on port `8080`
+- answers `GET /healthz`
+- reads its flag from the `FLAG` environment variable
+- runs as user `10001`, and writes only in `/tmp`
+
+| Challenge | Vulnerability | Files |
+|---|---|---|
+| `web-sqli` | User input pasted into an SQL query | [`app.py`](../challenges/web-sqli/app.py), [`requirements.txt`](../challenges/web-sqli/requirements.txt), [`Dockerfile`](../challenges/web-sqli/Dockerfile) |
+| `web-xss` | Search text displayed without escaping; a simulated admin visits the links you send | [`server.js`](../challenges/web-xss/server.js), [`bot.js`](../challenges/web-xss/bot.js), [`package.json`](../challenges/web-xss/package.json), [`Dockerfile`](../challenges/web-xss/Dockerfile), [`.dockerignore`](../challenges/web-xss/.dockerignore) |
+| `crypto-basic` | Short repeating XOR key, with a known beginning of the message | [`app.py`](../challenges/crypto-basic/app.py), [`Dockerfile`](../challenges/crypto-basic/Dockerfile) |
+
+`web-xss` is the only one with npm dependencies:
+
+```bash
+cd challenges/web-xss
+npm init -y && npm pkg set type=module && npm install jsdom
+cd ../..
+```
+
+Commit the generated `package-lock.json` here too.
+
+**Test files**
+
+| File | Purpose |
+|---|---|
+| [`scripts/build-images.sh`](../scripts/build-images.sh) | Builds all images. It needs the Instances service, so write step 3.2 first or remove `instances` from its list for now |
+| [`scripts/solvers.py`](../scripts/solvers.py) | **Spoilers:** solves each challenge automatically |
+| [`scripts/test-challenges.py`](../scripts/test-challenges.py) | Runs each image under Kubernetes-like restrictions, then solves it |
+
+```bash
+chmod +x scripts/*.sh scripts/*.py
+./scripts/build-images.sh
+./scripts/test-challenges.py
+```
+
+**Check:** three `PASS` lines. A challenge that cannot be solved is a bug, and so is one that crashes under its memory limit. This script catches both.
+
+### 3.2 The Instances service
+
+**Goal:** give each team private pods, which disappear by themselves.
+
+| Route | Purpose |
+|---|---|
+| `GET /instances` | My team's instances |
+| `POST /instances` | Start one |
+| `DELETE /instances/{id}` | Stop one |
+
+**Files** in [`services/instances/`](../services/instances)
+
+| File | Purpose |
+|---|---|
+| [`app/manager.py`](../services/instances/app/manager.py) | Creates the pod, its Service and its Ingress; deletes expired ones |
+| [`app/main.py`](../services/instances/app/main.py) | Routes, and a cleanup every 30 seconds |
+| [`requirements.txt`](../services/instances/requirements.txt), [`Dockerfile`](../services/instances/Dockerfile) | Dependencies and image |
+| [`tests/test_instances.py`](../services/instances/tests/test_instances.py) | Tests with a fake Kubernetes API |
+
+**Design decisions**
+
+- **No database.** Labels and annotations on the pod hold everything, so the two can never disagree.
+- **Limit of 2 per team without race conditions.** Pods have fixed names, `team-<id>-1` and `team-<id>-2`. Kubernetes refuses duplicates, even for simultaneous requests.
+- **One deletion removes everything.** The Service and the Ingress belong to the pod (`ownerReferences`), so Kubernetes deletes them with it.
+- **Two independent timers.** The service deletes expired pods. If it is down, `activeDeadlineSeconds` makes Kubernetes stop them anyway.
+- **Only listed images can run.** The player sends a challenge number, never an image name.
+- **Random address.** Another team cannot guess the URL.
+- **Separate domain** (`challenges.localhost`), so that a vulnerable page cannot touch the platform's cookies.
+
+**What locks each pod down:**
+
+| Setting | Effect |
+|---|---|
+| `runAsNonRoot`, user `10001` | Not root |
+| `readOnlyRootFilesystem` | An attacker cannot modify the application |
+| `capabilities: drop ALL` | No special kernel rights |
+| `allowPrivilegeEscalation: false` | Cannot gain rights later |
+| `seccompProfile: RuntimeDefault` | Dangerous system calls blocked |
+| `automountServiceAccountToken: false` | No access to the Kubernetes API |
+| CPU, memory and disk limits | One pod cannot exhaust the machine |
+
+**Check**
+
+```bash
+./scripts/run-tests.sh           # all six packages must pass
+```
+
+This service needs a cluster, so it is not in Docker Compose. Its real test comes in Phase 4.
+
+**Commit**
+
+```bash
+git add -A && git status
+git commit -m "feat: add challenges and instances service"
+```
+
+---
+
+## 7. Phase 4: Kubernetes with k3s and Helm
+
+### Vocabulary
+
+| Word | Meaning |
+|---|---|
+| Pod | One or more containers running together |
+| Deployment | Keeps the requested number of pods alive |
+| StatefulSet | The same, for applications with a disk (databases) |
+| Service | Stable internal address in front of pods |
+| Ingress / IngressRoute | Routing rule from outside to a Service |
+| Namespace | Separate area of the cluster |
+| Secret / ConfigMap | Sensitive / ordinary configuration |
+| NetworkPolicy | Firewall rule between pods |
+| RBAC (Role, RoleBinding) | Who can do what in the Kubernetes API |
+| HPA | Adds or removes pods according to CPU usage |
+| Helm chart | Package of all these files, with variables |
+
+### 4.1 Install k3s and Helm
+
+**Goal:** a small Kubernetes cluster, reachable only from your machine.
+
+**Files**
+
+| File | Purpose |
+|---|---|
+| [`scripts/k3s-install.sh`](../scripts/k3s-install.sh) | Installs k3s and Helm at fixed versions, creates the kubeconfig |
+| [`deploy/k3s/traefik-nodeport.yaml`](../deploy/k3s/traefik-nodeport.yaml) | Exposes Traefik on port `30080` |
+
+**Design decisions**
+
+- `nodeport-addresses=127.0.0.0/8` opens the port on loopback only, and `--disable=servicelb` prevents publishing on all interfaces. The vulnerable challenges are therefore not reachable from your network.
+- `--secrets-encryption` encrypts Kubernetes Secrets on disk.
+- The Helm download is verified against a known checksum.
+
+The script runs the official k3s installer as root, so read it before running it:
+
+```bash
+docker compose stop              # frees memory, keeps the data
+less scripts/k3s-install.sh
+./scripts/k3s-install.sh
+echo 'export KUBECONFIG=$HOME/.kube/ctf-k3s.yaml' >> ~/.zshrc    # ~/.bashrc with bash
+source ~/.zshrc
+```
+
+**Check**
+
+```bash
+kubectl get nodes                # STATUS must be Ready
+kubectl get pods -A              # everything Running or Completed
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:30080     # 404: Traefik answers, no route yet
+```
+
+### 4.2 Write the Helm chart
+
+**Goal:** describe the whole platform in one installable package.
+
+To start, create `deploy/helm/ctf-platform/` with the `templates/` and `files/` folders. Do not use `helm create`: it generates many files that you would have to delete.
+
+**Files** in [`deploy/helm/ctf-platform/`](../deploy/helm/ctf-platform), in the order to write them
+
+| File | Purpose |
+|---|---|
+| [`Chart.yaml`](../deploy/helm/ctf-platform/Chart.yaml) | Name and version |
+| [`values.yaml`](../deploy/helm/ctf-platform/values.yaml) | All settings: images, limits, who may talk to whom |
+| [`templates/_helpers.tpl`](../deploy/helm/ctf-platform/templates/_helpers.tpl) | Reusable blocks: security settings, secrets |
+| [`templates/postgres.yaml`](../deploy/helm/ctf-platform/templates/postgres.yaml) | Database |
+| [`templates/redis.yaml`](../deploy/helm/ctf-platform/templates/redis.yaml) | Cache and scores |
+| [`templates/rabbitmq.yaml`](../deploy/helm/ctf-platform/templates/rabbitmq.yaml) | Messages |
+| [`templates/keycloak.yaml`](../deploy/helm/ctf-platform/templates/keycloak.yaml) | Login |
+| [`templates/services.yaml`](../deploy/helm/ctf-platform/templates/services.yaml) | The five microservices, in one loop, with autoscaling |
+| [`templates/frontend.yaml`](../deploy/helm/ctf-platform/templates/frontend.yaml) | Website |
+| [`templates/ingress.yaml`](../deploy/helm/ctf-platform/templates/ingress.yaml) | Routes, the same as in Compose |
+| [`templates/network-policies.yaml`](../deploy/helm/ctf-platform/templates/network-policies.yaml) | Firewall between the platform's services |
+| [`templates/challenges-namespace.yaml`](../deploy/helm/ctf-platform/templates/challenges-namespace.yaml) | The isolated area for vulnerable pods |
+
+**Design decisions**
+
+- **No secret in the chart.** It reads an existing Secret, `ctf-secrets`, created from `.env` by the deployment script.
+- **Migrations run in an init container**, before the service starts. A PostgreSQL lock makes several replicas wait for each other (see [`migrations/env.py`](../services/teams/migrations/env.py)).
+- **Keycloak's admin console is not exposed.** Only the login pages have a route.
+
+### 4.3 Understand the isolation
+
+This is the heart of the project: assume that a player takes full control of their challenge pod, then make that useless.
+
+| Layer | Protection |
+|---|---|
+| Network | `default-deny` blocks everything; the only exception is Traefik to port `8080`. No outgoing traffic, not even DNS |
+| Admission | Pod Security `restricted`: Kubernetes itself refuses root or privileged pods |
+| Permissions | The Instances service can only create, list and delete pods, and create Services and Ingresses, in the `challenges` namespace. It uses a `Role`, never a `ClusterRole` |
+| Resources | `ResourceQuota`: 10 pods at most, with total CPU and memory limits |
+| Time | 30 minutes |
+
+In the platform's own namespace, the `network` section of [`values.yaml`](../deploy/helm/ctf-platform/values.yaml) lists who may contact whom, and the NetworkPolicies are generated from it. For example, Scoreboard cannot reach PostgreSQL, because it never needs to.
+
+### 4.4 Validate the chart
+
+```bash
+helm lint deploy/helm/ctf-platform
+helm template ctf deploy/helm/ctf-platform --namespace ctf | less      # read the generated YAML
+```
+
+### 4.5 Deploy
+
+**File:** [`scripts/k8s-deploy.sh`](../scripts/k8s-deploy.sh)
+
+```bash
+chmod +x scripts/*.sh scripts/*.py
+./scripts/k8s-deploy.sh
+```
+
+What it does:
+
+1. Builds the 9 images with a new tag, based on the date. With an unchanged tag, Kubernetes would keep the old pods.
+2. Loads them into k3s, which does not see Docker's images. This step asks for your sudo password.
+3. Creates the `ctf` namespace and the `ctf-secrets` Secret from `.env`.
+4. Runs `helm upgrade --install` and waits until everything is ready.
+
+The first deployment downloads about 5 minutes of images on a normal connection. To follow it from a second terminal:
+
+```bash
+kubectl -n ctf get pods -w
+```
+
+**Check:** 10 pods, all `1/1 Running`.
+
+```bash
+kubectl -n ctf get pods
+helm -n ctf list                 # STATUS: deployed
+```
+
+A few `BackOff` or `Unhealthy` events during startup are normal: the migrations retry until PostgreSQL has been downloaded.
+
+### 4.6 Attack your own platform
+
+**File:** [`scripts/verify-k8s.py`](../scripts/verify-k8s.py)
+
+```bash
+./scripts/verify-k8s.py
+```
+
+**Check:** it must end with `Kubernetes deployment verified.` It performs:
+
+| Section | Tests |
+|---|---|
+| End-to-end | The full user journey, on k3s |
+| Challenge instances | Starts and solves the 3 challenges, submits the flags, checks the limit of 2, and that another team cannot stop your instance |
+| Attack from a pod | Tries to reach PostgreSQL, Redis, RabbitMQ, Keycloak, Teams, the Kubernetes API, the kubelet, another team's pod, the Internet and DNS. Everything must be blocked |
+| Inside the pod | Not root, no capability, read-only filesystem, no Kubernetes token |
+| Permissions | The Instances service cannot read secrets, run commands in pods or create Deployments |
+| Expiry | An expired instance and its address are deleted |
+
+It also has a **control test**: Teams *can* reach PostgreSQL. Without it, a broken test would look like perfect isolation.
+
+**Try it in the browser:** open <http://ctf.localhost:30080>, log in as `player1`, create a team if you do not have one, and click **Start instance**.
+
+**Commit, only after the check passes**
+
+```bash
+git add -A && git status
+git commit -m "feat: add hardened k3s deployment"
+git push origin main
+```
+
+---
+
+## 8. Phase 5: CI/CD and monitoring
+
+### 5.1 Continuous integration with GitHub Actions
+
+**Goal:** every push is tested and scanned automatically, and only code that passes becomes published images.
+
+**Files**
+
+| File | Purpose |
+|---|---|
+| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | The pipeline |
+| [`scripts/ci-tools.sh`](../scripts/ci-tools.sh) | Installs the scanners at fixed versions, after checking their checksums |
+
+| Job | What it does | Blocks when |
+|---|---|---|
+| `tests` | Unit tests of the six packages | A test fails |
+| `secrets` | Gitleaks on the whole Git history | A secret is found |
+| `code-analysis` | Semgrep on the code | A finding has the `ERROR` level |
+| `helm-chart` | `helm lint`, then kubeconform on the generated YAML | The chart is invalid |
+| `end-to-end` | Starts the real stack, runs `verify-stack.sh`, solves the challenges | Any check fails |
+| `images` | Builds the 9 images, scans them with Trivy, publishes them to GHCR | A CRITICAL vulnerability has a fix available |
+
+The first five run in parallel; `images` runs only if they all pass. Pull requests go through everything except the publication.
+
+**Design decisions**
+
+- **Everything is pinned.** Actions are fixed by commit and tools by checksum, because a version tag can be moved by an attacker. Only GitHub's own actions are used.
+- **Minimal rights.** The pipeline can only read the code, except the `images` job, which can also write packages.
+- **The image tag is the commit id**, so a running image always leads back to its exact code.
+- **Challenge images are scanned but never blocked:** they are vulnerable on purpose.
+- **No secret to configure.** GitHub provides a temporary token for GHCR, and `.env` is generated for each run.
+
+**Commands**
+
+```bash
+chmod +x scripts/ci-tools.sh
+git add -A && git status
+git commit -m "ci: add test, scan and image pipeline"
+git push origin main
+```
+
+**Check:** in the **Actions** tab on GitHub, all jobs must be green. The 9 images then appear under **Packages** on the account's page.
+
+### 5.2 Next steps (not built yet)
+
+These parts do not exist in the repository yet. This is the plan, not a tested procedure.
+
+| Part | Goal | Planned location |
+|---|---|---|
+| Argo CD | The cluster follows Git automatically | `deploy/argocd/` |
+| Monitoring | Prometheus, Grafana and Loki, kept small for 8 GB of RAM | `deploy/monitoring/` |
+
+Points to plan for:
+
+- Argo CD must not manage the secrets. `ctf-secrets` stays outside Git.
+- Adding Prometheus requires new entries in the NetworkPolicies, since everything is denied by default.
+
+---
+
+## 9. Daily operations
+
+### Docker Compose
+
+| Task | Command |
+|---|---|
+| Start | `docker compose up --build -d --wait traefik` |
+| Status | `docker compose ps -a` |
+| Logs of a service | `docker compose logs --tail 50 -f teams` |
+| Stop, keep the data | `docker compose stop` |
+| Delete everything, **including data** | `docker compose down -v` |
+
+### k3s
+
+| Task | Command |
+|---|---|
+| Deploy after a code change | `./scripts/k8s-deploy.sh` |
+| Status | `kubectl -n ctf get pods` |
+| Recent events | `kubectl -n ctf get events --sort-by=.lastTimestamp \| tail -20` |
+| Logs of a service | `kubectl -n ctf logs deploy/teams --tail 50 -f` |
+| Logs of a migration | `kubectl -n ctf logs deploy/teams -c migrate` |
+| Why a pod does not start | `kubectl -n ctf describe pod <name>` |
+| Running challenges | `kubectl -n challenges get pods` |
+| Memory and CPU | `kubectl top pods -n ctf` |
+| Autoscaling | `kubectl -n ctf get hpa` |
+| Deployment history | `helm -n ctf history ctf` |
+| Return to a previous version | `helm -n ctf rollback ctf <revision>` |
+| Stop k3s and all its pods | `sudo /usr/local/bin/k3s-killall.sh` |
+| Start it again | `sudo systemctl start k3s` |
+
+k3s starts automatically with the machine. A Helm rollback does not undo database migrations.
+
+**Start again from zero on k3s (erases all its data):**
+
+```bash
+helm -n ctf uninstall ctf
+kubectl -n ctf delete pvc --all
+./scripts/k8s-deploy.sh
+```
+
+**Remove k3s completely:** `sudo /usr/local/bin/k3s-uninstall.sh`
+
+### The change cycle
+
+1. Change the code and its tests.
+2. `./scripts/run-tests.sh`
+3. `./scripts/k8s-deploy.sh`
+4. `./scripts/verify-k8s.py`
+5. `git add`, `git status`, `git commit`, `git push`
+
+**To change a table:** edit `app/models.py`, add a file such as `0002_...py` in `migrations/versions/`, and run `alembic check` as in [step 1.7](#17-check-phase-1). Never edit a migration that has already been deployed.
+
+**To add a challenge:** create `challenges/<slug>/` following the [contract](#31-the-three-vulnerable-applications), then add the slug to `values.yaml` (`instances.slugs`), `ci.yml`, `build-images.sh`, `k8s-deploy.sh`, `seed-challenges.py` and `solvers.py`.
+
+---
+
+## 10. Troubleshooting
+
+### Problems we really had
+
+| Symptom | Cause | Solution |
+|---|---|---|
+| `sudo: k3s: command not found` | sudo uses its own `PATH`, without `/usr/local/bin` | Call `/usr/local/bin/k3s` by its full path |
+| `verify-k8s.py`: `FAIL Instances cannot create pods/exec` | Bug in the check: kubectl reads `pods/exec` as "a pod named `exec`" | Use `kubectl auth can-i create pods --subresource=exec` |
+| `verify-stack.sh`: `FAIL` on read-only filesystems | Bug in the check: the write failed as expected, but `pipefail` counted it as an error | Capture the output, then compare it |
+| `BackOff` on the `migrate` containers | PostgreSQL's image was still downloading | Wait: they retry by themselves |
+| A commit contains unwanted files | A script ran `git add -A` and committed by itself | Never commit automatically; read `git status` first |
+| Trivy found 5 fixable CRITICAL vulnerabilities in the frontend | The base image `nginx-unprivileged` had not been rebuilt for two months | Use the official `nginx` image, update its packages, and configure it to run without root |
+| Docker options ignored in a test | zsh does not split variables into words like bash | Put such commands in a script starting with `#!/usr/bin/env bash` |
+
+**The lesson:** when a security check fails, find out which side is wrong. Ask the system directly, for example the Kubernetes API, before changing either the platform or the test.
+
+### Other likely problems
+
+| Symptom | What to do |
+|---|---|
+| `kubectl` cannot connect | `echo $KUBECONFIG` must show `~/.kube/ctf-k3s.yaml`; then `systemctl status k3s` |
+| Docker: `permission denied` | Run `newgrp docker`, or log out and back in |
+| Pod in `ImagePullBackOff` for a `ctf-platform/...` image | The image is not in k3s: run `./scripts/k8s-deploy.sh` again |
+| Pod `OOMKilled`, or a very slow machine | Not enough memory: `free -h`, and stop the Compose stack |
+| `password authentication failed` | `.env` was regenerated after the database was created: put the old values back, or reset the data |
+| Every API call answers `401` | The address in the browser must be exactly `PUBLIC_URL` (Compose) or `publicUrl` (Helm) |
+| A change in `ctf-realm.json` has no effect | It is imported only once: change it in Keycloak, or reset the data |
+| `429` when submitting a flag | Limit of 5 attempts per minute: wait |
+
+**A method for any pod problem:** `get pods` (which one?), then `describe pod` (what does Kubernetes say?), then `logs` (what does the application say?).
+
+---
+
+## 11. Security summary and known limits
+
+| Risk | Protection | Tested by |
+|---|---|---|
+| Secret pushed to GitHub | Gitleaks hook, `.gitignore`, generated `.env` | `verify-phase0.sh` |
+| Flag guessing | 5 attempts per minute per team | `smoke-test.py` |
+| Flag sharing between teams | Different flag for each team | `smoke-test.py` |
+| Player using admin functions | Role checked in each service | `smoke-test.py` |
+| One service hacked | Separate databases, NetworkPolicies | `verify-stack.sh`, `verify-k8s.py` |
+| Challenge pod hacked | No network, no root, no token, 30 minutes | `verify-k8s.py` |
+| Instances service hacked | Minimal Role, in one namespace | `verify-k8s.py` |
+| Cluster exhaustion | Quota, limits | Quota and limits are set, but not load-tested |
+
+**Known limits, to be honest about:**
+
+- **HTTP, not HTTPS.** Acceptable on your own machine only.
+- **Test accounts and the `ctf-dev-cli` client are part of the realm.** Remove them from `ctf-realm.json` before any real use.
+- **One copy of each database**, and no backups.
+- **Containers share the kernel of the machine.** A kernel vulnerability could allow an escape. gVisor would add a layer.
+- **Autoscaling is configured but has not been load-tested.**
+- **Challenge images exist only in the local k3s.** If it deletes them because the disk is full, run `k8s-deploy.sh` again.
+
+---
+
+## 12. How this project was really made
+
+The code was written with an AI assistant (Claude). The project owner made the decisions, ran everything on their machine, tested, reported the errors and committed. This guide exists so that the same work can be done and understood without AI.
+
+| Stage | Project owner | AI assistant |
+|---|---|---|
+| Idea | Created the repository, README and roadmap ([`steps.md`](../steps.md)) with their team | |
+| Phase 0 | Wrote and ran the first setup script ([`work.md`](../work.md)), installed the tools, ran the verification | Reviewed the setup, made the hook fail closed, wrote `verify-phase0.sh` |
+| First backend | Started the first containers | Wrote PostgreSQL and a first Challenges service |
+| Full application | Decided to move faster with larger batches; ran the stack, reported 6 failed checks | Wrote the 5 services, the frontend and Compose; found that the 6 failures were bugs in the check |
+| Challenges and k3s | Installed k3s, deployed, ran the attack tests, reported 2 problems | Wrote the challenges, the chart and the scripts; fixed the sudo path and the permission check |
+| Git | Reviewed, committed and pushed everything | Never committed or pushed |
+
+**Main commits**
+
+| Commit | Content |
+|---|---|
+| `54ad7de`, `2b2fa1b` | Initial structure |
+| `0495ce0` | Secret scanning and Phase 0 verification |
+| `2ed4239` | Microservices, frontend, Compose stack |
+| `337c541` | Challenges and hardened k3s deployment |
+
+**Differences from this guide:** in reality, Phases 1 and 2 were written together, and the Instances service came before the challenges. The first Challenges service used a temporary admin key and a script called `verify-phase1.sh`; Keycloak and `verify-stack.sh` replaced them. The guide shows the order that is easiest to follow alone.
+
+---
+
+## 13. Final checklist
+
+- [ ] `./scripts/verify-phase0.sh` ends with `Phase 0 verified.`
+- [ ] `./scripts/run-tests.sh` shows `PASS` for the six packages
+- [ ] `./scripts/verify-stack.sh` ends with `Stack verified.` (Compose running)
+- [ ] `./scripts/test-challenges.py` shows three `PASS` lines
+- [ ] `./scripts/verify-k8s.py` ends with `Kubernetes deployment verified.` (k3s running)
+- [ ] `git status` is clean, and `.env` was never committed: `git log --all --oneline -- .env` prints nothing
+- [ ] You can explain, without notes: why flags are not stored, what happens if RabbitMQ is down, and what an attacker can do from a challenge pod
