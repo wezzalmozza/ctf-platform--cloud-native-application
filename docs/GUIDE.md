@@ -195,7 +195,20 @@ Finally, it displays git status and reports whether preparation is complete.
 ./scripts/verify-phase0.sh
 ```
 
-It tests the tools, scans the Git history, then tries to commit fake tokens in a temporary repository. It must end with `Phase 0 verified.`
+
+verify-phase0.sh tests whether Phase 0 is correctly configured and working.
+
+It checks 5 things:
+
+Tools: Git, Docker, Python, Node.js, Gitleaks.
+
+Docker: Daemon, Compose and container execution.
+
+Git configuration: .env ignored, .env.example tracked, hook enabled and executable.
+
+Gitleaks: Tests whether the pre-commit hook accepts clean commits and blocks commits containing fake secrets.
+
+Results: Displays PASS or FAIL.
 
 **Commit**
 
