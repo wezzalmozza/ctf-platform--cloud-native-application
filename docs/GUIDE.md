@@ -181,6 +181,13 @@ chmod +x .githooks/pre-commit step0-setup.sh scripts/verify-phase0.sh
 git config core.hooksPath .githooks
 ./step0-setup.sh
 ```
+step0-setup.sh automates 5 things:
+1. Verify repository: Checks that you're inside a cloned Git repository.
+2. Check tools: Verifies Git, Docker, Python, Node.js, npm, Gitleaks and Docker Compose are installed.
+3. Create structure: Creates missing project directories.
+4. Create base files: Creates .gitignore, .env.example, .gitleaks.toml and .gitkeep files, without overwriting existing files.
+5. Configure security: Makes .githooks/pre-commit executable and configures Git to use .githooks.
+Finally, it displays git status and reports whether preparation is complete.
 
 **Check**
 
