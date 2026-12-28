@@ -255,7 +255,54 @@ git check-ignore .env         # must print .env
 |---|---|
 | [`deploy/helm/ctf-platform/files/postgres/10-create-databases.sh`](../deploy/helm/ctf-platform/files/postgres/10-create-databases.sh) | Creates a user and a database for each service |
 | [`docker-compose.yml`](../docker-compose.yml) | Start with the `postgres` service, the `data` network and the volume |
+## 1. Main sections
 
+| Section | Purpose |
+|---|---|
+| `x-hardening` | Reusable security settings for containers. |
+| `x-service` | Common configuration for backend microservices. |
+| `x-migrate` | Configuration for database migration containers. |
+| `x-oidc` | Shared Keycloak authentication settings. |
+| `x-teams-db`, `x-challenges-db`, `x-submissions-db` | Database connection configurations. |
+| `x-events` | Shared Redis and RabbitMQ connection settings. |
+| `services:` | Defines all containers. |
+| `networks:` | Defines communication networks. |
+| `volumes:` | Defines persistent storage. |
+
+## 2. Services
+
+| Service | Role |
+|---|---|
+| `traefik` | Reverse proxy; single entry point at `localhost:8000`. |
+| `frontend` | React frontend served through Nginx. |
+| `teams` | Manages teams and members. |
+| `teams-migrate` | Applies Teams database migrations. |
+| `challenges` | Manages the challenge catalog. |
+| `challenges-migrate` | Applies Challenges database migrations. |
+| `submissions` | Validates submitted flags. |
+| `submissions-migrate` | Applies Submissions database migrations. |
+| `scoreboard` | Manages rankings and live updates. |
+| `keycloak` | Authentication, login and user roles. |
+| `postgres` | Stores persistent relational data. |
+| `redis` | Fast in-memory data storage and caching. |
+| `rabbitmq` | Message broker for communication between services. |
+
+**Notice:** The Instances service is absent because it requires Kubernetes rather than this local Docker Compose stack.
+
+## 3. Important Docker Compose concepts
+
+| Component | Meaning |
+|---|---|
+| `image` | Docker image used to create the container. |
+| `build` | Instructions/context for building an image from a Dockerfile. |
+| `environment` | Environment variables passed to the container. |
+| `volumes` | Persistent storage or mounted files/directories. |
+| `ports` | Maps container ports to host ports. |
+| `networks` | Connects containers to virtual networks. |
+| `depends_on` | Defines startup dependencies. |
+| `healthcheck` | Tests whether a container is healthy. |
+| `restart: unless-stopped` | Automatically restarts containers unless explicitly stopped. |
+| `command` | Overrides the container's default command. |
 **Design decisions**
 
 - Each service has its own user, and `REVOKE ALL ... FROM PUBLIC` stops it from opening another service's database. If Teams is hacked, the submissions stay safe.
