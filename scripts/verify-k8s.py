@@ -53,9 +53,12 @@ def instances(token: str) -> list[dict]:
 
 
 def stop_all(token: str) -> None:
-    for instance in instances(token):
-        request("DELETE", f"/api/instances/{instance['id']}", token)
-    wait_until(lambda: not instances(token), 20)
+    pods = [f"pod/{instance['id']}" for instance in instances(token)]
+    for pod in pods:
+        request("DELETE", f"/api/instances/{pod.removeprefix('pod/')}", token)
+    # The API hides a stopping pod at once, but the pod keeps its slot until it is gone.
+    if pods:
+        kubectl("wait", "--for=delete", *pods, "-n", "challenges", "--timeout=20s")
 
 
 def start(token: str, challenge_id: int) -> dict:

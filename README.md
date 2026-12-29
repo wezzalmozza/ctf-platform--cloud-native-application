@@ -210,7 +210,7 @@ The project is developed incrementally to ensure that every component is tested 
 | 4 | Kubernetes deployment with Helm | Done |
 | 5 | Dynamic challenge provisioning and isolation | Done |
 | 6 | CI/CD and GitOps with Argo CD | Done |
-| 7 | Monitoring and observability | In progress |
+| 7 | Monitoring and observability | Done |
 | 8 | Security testing and hardening | Planned |
 
 ## ⚙️ Getting Started
