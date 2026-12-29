@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from ctf_common.health import configure_logging
+from ctf_common.metrics import add_metrics
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, status
 from redis import RedisError
 
@@ -21,6 +22,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Scoreboard Service", lifespan=lifespan)
+add_metrics(app)
 
 
 @app.get("/health/live", include_in_schema=False)

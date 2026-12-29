@@ -8,6 +8,7 @@ from ctf_common.auth import Player
 from ctf_common.clients import fetch_challenge, fetch_team
 from ctf_common.flags import derive_flag, get_flag_settings
 from ctf_common.health import add_health_routes, configure_logging
+from ctf_common.metrics import add_metrics
 from fastapi import Depends, FastAPI, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -49,6 +50,7 @@ def ping_kubernetes() -> None:
 
 app = FastAPI(title="Instances Service", lifespan=lifespan)
 add_health_routes(app, ping_kubernetes)
+add_metrics(app)
 
 
 class InstanceCreate(BaseModel):

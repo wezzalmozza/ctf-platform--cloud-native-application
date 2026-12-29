@@ -1,0 +1,72 @@
+# Only the monitoring pods may talk to each other; nobody else can read metrics or logs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: same-namespace-only
+  namespace: monitoring
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: {} }]
+---
+# What Prometheus reads: /metrics on every pod of the five services.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ctf-services
+  namespace: monitoring
+spec:
+  namespaceSelector: { matchNames: [ctf] }
+  selector:
+    matchExpressions:
+      - { key: app, operator: In, values: [teams, challenges, submissions, scoreboard, instances] }
+  podMetricsEndpoints:
+    - port: http
+      relabelings:
+        - { sourceLabels: [__meta_kubernetes_pod_label_app], targetLabel: service }
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ctf-alerts
+  namespace: monitoring
+spec:
+  groups:
+    - name: ctf
+      rules:
+        - alert: CtfServiceDown
+          expr: kube_deployment_status_replicas_available{namespace="ctf"} == 0
+          for: 2m
+          labels: { severity: critical }
+          annotations: { summary: "{{ $labels.deployment }} has no working pod" }
+        - alert: CtfDatabaseDown
+          expr: kube_statefulset_status_replicas_ready{namespace="ctf"} == 0
+          for: 2m
+          labels: { severity: critical }
+          annotations: { summary: "{{ $labels.statefulset }} is not ready" }
+        - alert: CtfServerErrors
+          expr: >-
+            sum by (service) (rate(http_requests_total{namespace="ctf", status=~"5.."}[5m]))
+            / sum by (service) (rate(http_requests_total{namespace="ctf"}[5m])) > 0.05
+          for: 5m
+          labels: { severity: warning }
+          annotations: { summary: "More than 5% of the answers of {{ $labels.service }} are errors" }
+        - alert: CtfInstancesFull
+          expr: >-
+            kube_resourcequota{namespace="challenges", resource="pods", type="used"}
+            >= ignoring(type) kube_resourcequota{namespace="challenges", resource="pods", type="hard"}
+          for: 5m
+          labels: { severity: warning }
+          annotations: { summary: "No room left for new challenge instances" }
+        - alert: CtfFlagBruteforce
+          expr: sum(increase(http_requests_total{service="submissions", method="POST", status="429"}[5m])) > 20
+          labels: { severity: warning }
+          annotations: { summary: "Many flag attempts were refused by the rate limit" }
+        - alert: MachineMemoryLow
+          expr: >-
+            max(node_memory_working_set_bytes)
+            / max(kube_node_status_capacity{resource="memory"}) > 0.9
+          for: 5m
+          labels: { severity: warning }
+          annotations: { summary: "Less than 10% of the machine's memory is free" }

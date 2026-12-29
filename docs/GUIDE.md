@@ -1014,9 +1014,61 @@ kubectl -n argocd port-forward svc/argocd-server 8443:443
 
 Then open `https://localhost:8443` with the user `admin`. The browser warns about the certificate because Argo CD signed it itself.
 
-### 5.3 Next step (not built yet)
+### 5.3 Monitoring with Prometheus, Grafana and Loki
 
-Monitoring with Prometheus, Grafana and Loki, planned in `deploy/monitoring/` and kept small for 8 GB of RAM. It will need new entries in the NetworkPolicies, since everything is denied by default.
+**Goal:** see what the platform does, and be told when something is wrong, without opening ten terminals.
+
+| Word | Meaning |
+|---|---|
+| Metric | A number measured regularly, such as requests per second |
+| Prometheus | Reads the metrics every 30 seconds, stores them, evaluates the alerts |
+| Loki | Stores the logs |
+| Alloy | Reads the logs of the pods and sends them to Loki |
+| Grafana | Displays metrics and logs |
+
+**Files**
+
+| File | Purpose |
+|---|---|
+| [`services/common/ctf_common/metrics.py`](../services/common/ctf_common/metrics.py) | Adds `/metrics` to each service |
+| [`deploy/monitoring/prometheus-values.yaml`](../deploy/monitoring/prometheus-values.yaml) | Prometheus and Grafana, reduced for 8 GB of RAM |
+| [`deploy/monitoring/loki-values.yaml`](../deploy/monitoring/loki-values.yaml), [`alloy-values.yaml`](../deploy/monitoring/alloy-values.yaml) | The logs |
+| [`deploy/monitoring/resources.yaml`](../deploy/monitoring/resources.yaml) | What Prometheus reads, the 6 alerts, the NetworkPolicy |
+| [`deploy/monitoring/dashboard.json`](../deploy/monitoring/dashboard.json) | The "CTF Platform" dashboard |
+| [`scripts/monitoring-install.sh`](../scripts/monitoring-install.sh) | Installs everything |
+| [`scripts/verify-monitoring.py`](../scripts/verify-monitoring.py) | Checks everything |
+
+**Design decisions**
+
+- **`/metrics` is not public.** Traefik routes only `/api/...`, and the NetworkPolicies let only Prometheus in from another namespace.
+- **Requests are counted by route** (`/teams/{team_id}`), never by address or by user: otherwise each player would create new series and fill the memory.
+- **`ctf_flag_attempts_total` counts correct and wrong flags.** With the refused requests (429), it shows someone guessing.
+- **No access to the machine.** The namespace is `restricted`. Alloy reads the logs through the Kubernetes API, in two namespaces only, and node-exporter is not installed. The price: no metric for the disk, so use `df -h`.
+- **Installed by a script, not by Argo CD.** It needs rights on the whole cluster, which the project `ctf` refuses on purpose.
+- **Alerts are displayed, not sent.** Sending them needs Alertmanager and an address to write to.
+- **Short retention:** 5 days of metrics, 3 days of logs.
+
+**Commands**
+
+Push first and wait for Argo CD, because the services must have `/metrics`:
+
+```bash
+git push origin main
+kubectl -n argocd get application ctf   # Synced and Healthy, after CI
+./scripts/monitoring-install.sh
+./scripts/verify-monitoring.py
+```
+
+**Check:** the last command must end with `Monitoring verified.`
+
+**To open Grafana:**
+
+```bash
+kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d; echo
+kubectl -n monitoring port-forward svc/prometheus-grafana 3000:80
+```
+
+Then open `http://localhost:3000/d/ctf-platform` with the user `admin`. For the logs: **Explore**, then **Loki**, with a query such as `{namespace="ctf", container="submissions"}`.
 
 ---
 
@@ -1046,6 +1098,7 @@ Monitoring with Prometheus, Grafana and Loki, planned in `deploy/monitoring/` an
 | Running challenges | `kubectl -n challenges get pods` |
 | Memory and CPU | `kubectl top pods -n ctf` |
 | Autoscaling | `kubectl -n ctf get hpa` |
+| Remove the monitoring, **with its data** | `kubectl -n monitoring delete prometheus --all && helm -n monitoring uninstall alloy loki prometheus && kubectl delete namespace monitoring` |
 | Deployment history | `git fetch && git log origin/deploy` (without Argo CD: `helm -n ctf history ctf`) |
 | Return to a previous version | `git revert` the change on `main` and push (without Argo CD: `helm -n ctf rollback ctf <revision>`) |
 | Stop using Argo CD, keep the platform | `kubectl -n argocd delete application ctf` |
@@ -1122,6 +1175,7 @@ kubectl -n ctf delete pvc --all
 | One service hacked | Separate databases, NetworkPolicies | `verify-stack.sh`, `verify-k8s.py` |
 | Challenge pod hacked | No network, no root, no token, 30 minutes | `verify-k8s.py` |
 | Instances service hacked | Minimal Role, in one namespace | `verify-k8s.py` |
+| Metrics and logs read by an attacker | Private `/metrics`, NetworkPolicies | `verify-monitoring.py` |
 | Cluster exhaustion | Quota, limits | Quota and limits are set, but not load-tested |
 
 **Known limits, to be honest about:**
@@ -1133,6 +1187,7 @@ kubectl -n ctf delete pvc --all
 - **Autoscaling is configured but has not been load-tested.**
 - **Without Argo CD, challenge images exist only in the local k3s.** If it deletes them because the disk is full, run `k8s-deploy.sh` again.
 - **Argo CD is administrator of the cluster**, its default. The project `ctf` limits what the application can do, not what someone who takes control of Argo CD could do.
+- **The Prometheus operator can read every Secret of the cluster**, its default. It is reachable only from the namespace `monitoring`.
 - **Whoever can push to the branch `deploy` controls the platform.** Protect it like `main`.
 
 ---
@@ -1171,5 +1226,6 @@ The code was written with an AI assistant (Claude). The project owner made the d
 - [ ] `./scripts/test-challenges.py` shows three `PASS` lines
 - [ ] `./scripts/verify-k8s.py` ends with `Kubernetes deployment verified.` (k3s running)
 - [ ] `./scripts/verify-argocd.sh` ends with `GitOps verified.` (Argo CD installed)
+- [ ] `./scripts/verify-monitoring.py` ends with `Monitoring verified.` (monitoring installed)
 - [ ] `git status` is clean, and `.env` was never committed: `git log --all --oneline -- .env` prints nothing
 - [ ] You can explain, without notes: why flags are not stored, what happens if RabbitMQ is down, and what an attacker can do from a challenge pod

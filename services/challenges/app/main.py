@@ -5,6 +5,7 @@ from typing import Annotated
 from ctf_common.auth import Admin, Player
 from ctf_common.db import SessionDep, ping_database
 from ctf_common.health import add_health_routes, configure_logging
+from ctf_common.metrics import add_metrics
 from fastapi import FastAPI, HTTPException, Path, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -17,6 +18,7 @@ logger = logging.getLogger("challenges")
 
 app = FastAPI(title="Challenges Service")
 add_health_routes(app, ping_database)
+add_metrics(app)
 
 ChallengeId = Annotated[int, Path(ge=1, le=2**31 - 1)]
 

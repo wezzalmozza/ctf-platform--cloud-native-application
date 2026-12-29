@@ -1,0 +1,107 @@
+# kube-prometheus-stack kept small: one machine, one administrator.
+fullnameOverride: monitoring
+alertmanager: { enabled: false } # alerts are shown in Prometheus and Grafana, not sent
+nodeExporter: { enabled: false } # needs access to the host; the kubelet gives CPU and memory
+
+# k3s runs these inside one process, which the kubelet's metrics already cover.
+kubeApiServer: { enabled: false }
+kubeControllerManager: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeProxy: { enabled: false }
+kubeEtcd: { enabled: false }
+coreDns: { enabled: false }
+
+defaultRules:
+  # Always active without Alertmanager, or useful only with it.
+  disabled: { PrometheusNotConnectedToAlertmanagers: true, Watchdog: true, InfoInhibitor: true }
+  rules:
+    alertmanager: false
+    etcd: false
+    kubeApiserverAvailability: false
+    kubeApiserverBurnrate: false
+    kubeApiserverHistogram: false
+    kubeApiserverSlos: false
+    kubeControllerManager: false
+    kubeProxy: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false
+    network: false
+    node: false
+    nodeExporterAlerting: false
+    nodeExporterRecording: false
+    windows: false
+
+kubelet:
+  serviceMonitor:
+    cAdvisorInterval: 30s
+    resource: true # total CPU and memory of the machine
+    resourcePath: /metrics/resource
+    resourceInterval: 30s
+    # In k3s the kubelet also returns the metrics of the whole control plane.
+    metricRelabelings:
+      - action: keep
+        sourceLabels: [__name__]
+        regex: (kubelet|kubernetes_build|volume_manager|process|up)_?.*
+
+kube-state-metrics:
+  # Secrets and ConfigMaps are not needed: no right to read them.
+  collectors: [daemonsets, deployments, horizontalpodautoscalers, jobs, namespaces, nodes,
+    persistentvolumeclaims, pods, replicasets, resourcequotas, statefulsets]
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 128Mi }
+
+prometheusOperator:
+  admissionWebhooks: { enabled: false }
+  tls: { enabled: false }
+  resources:
+    requests: { cpu: 10m, memory: 48Mi }
+    limits: { memory: 160Mi }
+
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    retention: 5d
+    retentionSize: 1500MB
+    # Also read the monitors and rules that do not come from this chart.
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests: { cpu: 50m, memory: 256Mi }
+      limits: { memory: 768Mi }
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources: { requests: { storage: 2Gi } }
+
+grafana:
+  defaultDashboardsEnabled: false # many are for the components disabled above
+  admin: { existingSecret: grafana-admin }
+  rbac: { namespaced: true }
+  testFramework: { enabled: false }
+  # Dashboards are loaded once at startup: watching them permanently costs 160 MB.
+  sidecar:
+    dashboards:
+      searchNamespace: null
+      resource: configmap
+      initDashboards: true
+      watchMethod: LIST
+      skipReload: true
+    datasources:
+      searchNamespace: null
+      resource: configmap
+      initDatasources: true
+      watchMethod: LIST
+      skipReload: true
+      alertmanager: { enabled: false }
+  additionalDataSources:
+    - { name: Loki, uid: loki, type: loki, access: proxy, url: "http://loki:3100" }
+  grafana.ini:
+    analytics: { reporting_enabled: false, check_for_updates: false, check_for_plugin_updates: false }
+    plugins: { preinstall_disabled: true } # downloads nothing from the Internet at startup
+  resources:
+    requests: { cpu: 25m, memory: 128Mi }
+    # With less, Grafana's own code no longer fits and is reread from disk endlessly.
+    limits: { memory: 768Mi }

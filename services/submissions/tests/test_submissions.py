@@ -10,6 +10,7 @@ from app.main import app
 from ctf_common import flags
 from ctf_common.clients import Challenge, Team
 from ctf_common.testing import database_client, login_as
+from prometheus_client import REGISTRY
 
 TEAMS = {"alice": Team(id=1, name="Red"), "bob": Team(id=2, name="Blue")}
 
@@ -90,3 +91,14 @@ def test_outbox_publishes_each_solve_and_survives_failure(client):
     assert len(exchange.events) == 1
     assert exchange.events[0]["team_name"] == "Red"
     assert exchange.events[0]["points"] == 100
+
+
+def test_attempts_are_counted(client):
+    def count(result):
+        return REGISTRY.get_sample_value("ctf_flag_attempts_total", {"result": result})
+
+    correct, wrong = count("correct"), count("wrong")
+    submit(client, "CTF{nope}")
+    submit(client, flags.derive_flag(1, 1))
+    submit(client, flags.derive_flag(1, 1))  # refused: already solved
+    assert (count("correct"), count("wrong")) == (correct + 1, wrong + 1)

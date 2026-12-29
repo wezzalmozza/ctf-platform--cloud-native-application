@@ -9,7 +9,9 @@ from ctf_common.clients import fetch_challenge, fetch_team
 from ctf_common.db import SessionDep, ping_database
 from ctf_common.flags import check_flag, get_flag_settings
 from ctf_common.health import add_health_routes, configure_logging
+from ctf_common.metrics import add_metrics
 from fastapi import FastAPI, HTTPException, status
+from prometheus_client import Counter
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -19,6 +21,9 @@ from app.models import Attempt, Solve
 
 configure_logging()
 logger = logging.getLogger("submissions")
+flag_attempts = Counter("ctf_flag_attempts_total", "Flags checked, by result", ["result"])
+for result in ("correct", "wrong"):
+    flag_attempts.labels(result)  # shown as 0 before the first attempt
 
 
 @asynccontextmanager
@@ -31,6 +36,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Submissions Service", lifespan=lifespan)
 add_health_routes(app, ping_database, ratelimit.ping_redis)
+add_metrics(app)
 
 
 class SubmissionCreate(BaseModel):
@@ -82,6 +88,7 @@ def submit_flag(payload: SubmissionCreate, user: Player, session: SessionDep) ->
         # Two teammates at the same instant: the unique constraint keeps one solve.
         session.rollback()
         raise already_solved from exc
+    flag_attempts.labels("correct" if correct else "wrong").inc()
     logger.info(
         "attempt team=%s user=%s challenge=%s correct=%s", team.id, user.id, challenge.id, correct
     )

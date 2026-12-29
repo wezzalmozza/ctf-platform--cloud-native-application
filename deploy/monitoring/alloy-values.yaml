@@ -1,0 +1,63 @@
+# Alloy sends the logs of the platform and of the challenge pods to Loki. It reads
+# them through the Kubernetes API, so it needs no access to the machine's files.
+controller:
+  type: deployment
+  volumes:
+    extra:
+      - { name: tmp, emptyDir: { sizeLimit: 64Mi } }
+configReloader: { enabled: false }
+crds: { create: false }
+rbac:
+  namespaces: [ctf, challenges]
+  rules:
+    - { apiGroups: [""], resources: [pods, pods/log], verbs: [get, list, watch] }
+  clusterRules: []
+alloy:
+  enableReporting: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 473
+    runAsGroup: 473
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities: { drop: [ALL] }
+    seccompProfile: { type: RuntimeDefault }
+  mounts:
+    extra:
+      - { name: tmp, mountPath: /tmp }
+  resources:
+    requests: { cpu: 25m, memory: 96Mi }
+    limits: { memory: 256Mi }
+  configMap:
+    content: |
+      discovery.kubernetes "pods" {
+        role = "pod"
+        namespaces { names = ["ctf", "challenges"] }
+      }
+      discovery.relabel "pods" {
+        targets = discovery.kubernetes.pods.targets
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+      }
+      loki.source.kubernetes "pods" {
+        targets    = discovery.relabel.pods.output
+        forward_to = [loki.process.pods.receiver]
+      }
+      loki.process "pods" {
+        // Probes and scrapes, every few seconds, would hide the useful lines.
+        stage.drop { expression = "GET /(health/(live|ready)|healthz|metrics) " }
+        forward_to = [loki.write.loki.receiver]
+      }
+      loki.write "loki" {
+        endpoint { url = "http://loki:3100/loki/api/v1/push" }
+      }

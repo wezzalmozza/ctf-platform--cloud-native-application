@@ -5,6 +5,7 @@ from typing import Annotated
 from ctf_common.auth import Player
 from ctf_common.db import SessionDep, ping_database
 from ctf_common.health import add_health_routes, configure_logging
+from ctf_common.metrics import add_metrics
 from fastapi import FastAPI, HTTPException, Path, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -20,6 +21,7 @@ logger = logging.getLogger("teams")
 
 app = FastAPI(title="Teams Service")
 add_health_routes(app, ping_database)
+add_metrics(app)
 
 
 def new_invite_code() -> str:

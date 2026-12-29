@@ -7,7 +7,7 @@ name = "ctf-common"
 version = "0.1.0"
 description = "Code every service must agree on: JWT checks, flag derivation, database access"
 requires-python = ">=3.12"
-dependencies = ["fastapi", "httpx", "pydantic-settings", "pyjwt[crypto]", "sqlalchemy"]
+dependencies = ["fastapi", "httpx", "prometheus-fastapi-instrumentator", "pydantic-settings", "pyjwt[crypto]", "sqlalchemy"]
 
 [tool.setuptools]
 packages = ["ctf_common"]

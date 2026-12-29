@@ -64,11 +64,11 @@ keycloak:
 # directions, by the NetworkPolicies generated from it.
 network:
   frontend: { port: 8080, clients: [traefik] }
-  teams: { port: 8000, clients: [traefik, submissions, instances] }
-  challenges: { port: 8000, clients: [traefik, submissions, instances] }
-  submissions: { port: 8000, clients: [traefik] }
-  scoreboard: { port: 8000, clients: [traefik] }
-  instances: { port: 8000, clients: [traefik] }
+  teams: { port: 8000, clients: [traefik, submissions, instances, prometheus] }
+  challenges: { port: 8000, clients: [traefik, submissions, instances, prometheus] }
+  submissions: { port: 8000, clients: [traefik, prometheus] }
+  scoreboard: { port: 8000, clients: [traefik, prometheus] }
+  instances: { port: 8000, clients: [traefik, prometheus] }
   keycloak: { port: 8080, clients: [traefik, teams, challenges, submissions, instances] }
   postgres: { port: 5432, clients: [teams, challenges, submissions, keycloak] }
   redis: { port: 6379, clients: [submissions, scoreboard] }
