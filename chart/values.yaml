@@ -1,0 +1,75 @@
+# Secrets are never set here: the chart reads an existing Secret, created from
+# .env by scripts/k8s-deploy.sh.
+existingSecret: ctf-secrets
+
+host: ctf.localhost
+# Address in the browser; the port is Traefik's NodePort.
+publicUrl: http://ctf.localhost:30080
+
+image:
+  # Images are named <registry>/<service>:<tag> and <registry>/challenge-<slug>:<tag>
+  registry: ctf-platform
+  tag: dev
+  pullPolicy: IfNotPresent
+
+services:
+  teams:
+    auth: true
+    database: true
+  challenges:
+    auth: true
+    database: true
+  submissions:
+    auth: true
+    database: true
+    events: true
+    flags: true
+    autoscaling: { min: 1, max: 4, cpu: 70 }
+  scoreboard:
+    events: true
+    paths: [/api/scoreboard, /api/ws/scoreboard]
+    autoscaling: { min: 1, max: 4, cpu: 70 }
+  instances:
+    auth: true
+    flags: true
+
+serviceResources:
+  requests: { cpu: 25m, memory: 96Mi }
+  limits: { cpu: 500m, memory: 256Mi }
+
+instances:
+  # Created by the chart; holds nothing but challenge pods.
+  namespace: challenges
+  # Separate domain, so vulnerable pages cannot touch the platform's cookies.
+  domain: challenges.localhost
+  url: http://{host}:30080
+  slugs: [web-sqli, web-xss, crypto-basic]
+  maxPerTeam: 2
+  ttlSeconds: 1800
+  maxTotal: 10
+
+postgres:
+  image: postgres:17-alpine
+  storage: 2Gi
+redis:
+  image: redis:7-alpine
+  storage: 256Mi
+rabbitmq:
+  image: rabbitmq:4-alpine
+  storage: 512Mi
+keycloak:
+  image: quay.io/keycloak/keycloak:26.4
+
+# Who may talk to whom. Everything absent from this list is blocked, in both
+# directions, by the NetworkPolicies generated from it.
+network:
+  frontend: { port: 8080, clients: [traefik] }
+  teams: { port: 8000, clients: [traefik, submissions, instances] }
+  challenges: { port: 8000, clients: [traefik, submissions, instances] }
+  submissions: { port: 8000, clients: [traefik] }
+  scoreboard: { port: 8000, clients: [traefik] }
+  instances: { port: 8000, clients: [traefik] }
+  keycloak: { port: 8080, clients: [traefik, teams, challenges, submissions, instances] }
+  postgres: { port: 5432, clients: [teams, challenges, submissions, keycloak] }
+  redis: { port: 6379, clients: [submissions, scoreboard] }
+  rabbitmq: { port: 5672, clients: [submissions, scoreboard] }

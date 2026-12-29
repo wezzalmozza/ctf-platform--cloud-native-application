@@ -1,0 +1,96 @@
+{
+  "realm": "ctf",
+  "enabled": true,
+  "registrationAllowed": true,
+  "bruteForceProtected": true,
+  "passwordPolicy": "length(10)",
+  "accessTokenLifespan": 300,
+  "roles": {
+    "realm": [
+      { "name": "player", "description": "Plays the CTF" },
+      {
+        "name": "admin",
+        "description": "Manages challenges",
+        "composite": true,
+        "composites": { "realm": ["player"] }
+      },
+      {
+        "name": "default-roles-ctf",
+        "description": "Given to every new account",
+        "composite": true,
+        "composites": { "realm": ["player"] }
+      }
+    ]
+  },
+  "defaultRole": { "name": "default-roles-ctf" },
+  "clients": [
+    {
+      "clientId": "ctf-frontend",
+      "description": "React application. Public client: PKCE replaces the secret.",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["${PUBLIC_URL}/*"],
+      "webOrigins": ["${PUBLIC_URL}"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${PUBLIC_URL}/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "ctf-api audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "ctf-api", "access.token.claim": "true" }
+        }
+      ]
+    },
+    {
+      "clientId": "ctf-dev-cli",
+      "description": "Local development only: lets scripts log in with a password.",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "ctf-api audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "ctf-api", "access.token.claim": "true" }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "player1",
+      "email": "player1@example.test",
+      "emailVerified": true,
+      "firstName": "Player",
+      "lastName": "One",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "${DEV_USER_PASSWORD}" }],
+      "realmRoles": ["default-roles-ctf"]
+    },
+    {
+      "username": "player2",
+      "email": "player2@example.test",
+      "emailVerified": true,
+      "firstName": "Player",
+      "lastName": "Two",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "${DEV_USER_PASSWORD}" }],
+      "realmRoles": ["default-roles-ctf"]
+    },
+    {
+      "username": "ctfadmin",
+      "email": "ctfadmin@example.test",
+      "emailVerified": true,
+      "firstName": "CTF",
+      "lastName": "Admin",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "${DEV_USER_PASSWORD}" }],
+      "realmRoles": ["default-roles-ctf", "admin"]
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+image:
+  registry: ghcr.io/wezzalmozza/ctf-platform--cloud-native-application
+  tag: "93a93c36df8b57c946209ad62c1f799c6dcee046"
