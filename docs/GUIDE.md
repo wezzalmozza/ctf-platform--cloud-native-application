@@ -932,13 +932,14 @@ git push origin main
 | `helm-chart` | `helm lint`, then kubeconform on the generated YAML | The chart is invalid |
 | `end-to-end` | Starts the real stack, runs `verify-stack.sh`, solves the challenges | Any check fails |
 | `images` | Builds the 9 images, scans them with Trivy, publishes them to GHCR | A CRITICAL vulnerability has a fix available |
+| `release` | Updates the branch `deploy` ([step 5.2](#52-continuous-deployment-with-argo-cd)) | The branch was changed by someone else |
 
-The first five run in parallel; `images` runs only if they all pass. Pull requests go through everything except the publication.
+The first five run in parallel; `images` runs only if they all pass, then `release`. Pull requests go through everything except the publication and `release`.
 
 **Design decisions**
 
 - **Everything is pinned.** Actions are fixed by commit and tools by checksum, because a version tag can be moved by an attacker. Only GitHub's own actions are used.
-- **Minimal rights.** The pipeline can only read the code, except the `images` job, which can also write packages.
+- **Minimal rights.** The pipeline can only read the code, except the `images` job, which can also write packages, and the `release` job, which can write to the repository.
 - **The image tag is the commit id**, so a running image always leads back to its exact code.
 - **Challenge images are scanned but never blocked:** they are vulnerable on purpose.
 - **No secret to configure.** GitHub provides a temporary token for GHCR, and `.env` is generated for each run.
@@ -954,19 +955,68 @@ git push origin main
 
 **Check:** in the **Actions** tab on GitHub, all jobs must be green. The 9 images then appear under **Packages** on the account's page.
 
-### 5.2 Next steps (not built yet)
+### 5.2 Continuous deployment with Argo CD
 
-These parts do not exist in the repository yet. This is the plan, not a tested procedure.
+**Goal:** the cluster follows Git. Nobody deploys by hand, and a manual change is undone.
 
-| Part | Goal | Planned location |
-|---|---|---|
-| Argo CD | The cluster follows Git automatically | `deploy/argocd/` |
-| Monitoring | Prometheus, Grafana and Loki, kept small for 8 GB of RAM | `deploy/monitoring/` |
+| Word | Meaning |
+|---|---|
+| GitOps | Git describes the desired state; a program in the cluster applies it |
+| Argo CD | That program |
+| Application | What to deploy: a repository, a branch, a folder, a namespace |
+| Sync | Making the cluster identical to Git |
 
-Points to plan for:
+**The path of a change**
 
-- Argo CD must not manage the secrets. `ctf-secrets` stays outside Git.
-- Adding Prometheus requires new entries in the NetworkPolicies, since everything is denied by default.
+1. You push to `main`. CI tests, scans and publishes the images.
+2. Only if everything passed, the `release` job writes the chart and the image tag to the branch `deploy`.
+3. Argo CD sees the new commit within about three minutes and applies it.
+
+**Files**
+
+| File | Purpose |
+|---|---|
+| [`scripts/ci-release.sh`](../scripts/ci-release.sh) | Writes the branch `deploy`, run by CI |
+| [`deploy/argocd/values.yaml`](../deploy/argocd/values.yaml) | Settings of Argo CD, reduced for 8 GB of RAM |
+| [`deploy/argocd/application.yaml`](../deploy/argocd/application.yaml) | What to deploy, and what Argo CD may touch |
+| [`scripts/k8s-secrets.sh`](../scripts/k8s-secrets.sh) | Creates `ctf-secrets` from `.env` |
+| [`scripts/argocd-install.sh`](../scripts/argocd-install.sh) | Installs Argo CD and creates the application |
+| [`scripts/verify-argocd.sh`](../scripts/verify-argocd.sh) | Checks everything |
+
+**Design decisions**
+
+- **A separate branch.** If Argo CD followed `main`, it would deploy commits before their tests finish. It also keeps automatic commits out of `main`. The history of `deploy` is the list of deployments.
+- **Documentation does not restart the platform:** the branch changes only when the services, the frontend, the challenges or the chart change.
+- **Argo CD never sees the secrets.** `ctf-secrets` stays outside Git.
+- **The project `ctf` limits the application** to one repository and two namespaces.
+- **The interface is not exposed.** It is reached with `kubectl port-forward`.
+
+**Commands**
+
+Push first, and wait until all the CI jobs are green: the branch `deploy` must exist. The 9 packages must be public on GitHub, because the cluster downloads them without a password.
+
+```bash
+./scripts/argocd-install.sh
+./scripts/verify-argocd.sh
+./scripts/verify-k8s.py
+```
+
+The first one replaces the images built on your machine by those from CI. The data is kept.
+
+**Check:** `verify-argocd.sh` must end with `GitOps verified.` It stops the website by hand, and Argo CD must start it again.
+
+**To open the interface:**
+
+```bash
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+kubectl -n argocd port-forward svc/argocd-server 8443:443
+```
+
+Then open `https://localhost:8443` with the user `admin`. The browser warns about the certificate because Argo CD signed it itself.
+
+### 5.3 Next step (not built yet)
+
+Monitoring with Prometheus, Grafana and Loki, planned in `deploy/monitoring/` and kept small for 8 GB of RAM. It will need new entries in the NetworkPolicies, since everything is denied by default.
 
 ---
 
@@ -986,7 +1036,8 @@ Points to plan for:
 
 | Task | Command |
 |---|---|
-| Deploy after a code change | `./scripts/k8s-deploy.sh` |
+| Deploy after a code change | `git push`, then Argo CD does it (without Argo CD: `./scripts/k8s-deploy.sh`) |
+| State of the deployment | `kubectl -n argocd get application ctf` |
 | Status | `kubectl -n ctf get pods` |
 | Recent events | `kubectl -n ctf get events --sort-by=.lastTimestamp \| tail -20` |
 | Logs of a service | `kubectl -n ctf logs deploy/teams --tail 50 -f` |
@@ -995,14 +1046,15 @@ Points to plan for:
 | Running challenges | `kubectl -n challenges get pods` |
 | Memory and CPU | `kubectl top pods -n ctf` |
 | Autoscaling | `kubectl -n ctf get hpa` |
-| Deployment history | `helm -n ctf history ctf` |
-| Return to a previous version | `helm -n ctf rollback ctf <revision>` |
+| Deployment history | `git fetch && git log origin/deploy` (without Argo CD: `helm -n ctf history ctf`) |
+| Return to a previous version | `git revert` the change on `main` and push (without Argo CD: `helm -n ctf rollback ctf <revision>`) |
+| Stop using Argo CD, keep the platform | `kubectl -n argocd delete application ctf` |
 | Stop k3s and all its pods | `sudo /usr/local/bin/k3s-killall.sh` |
 | Start it again | `sudo systemctl start k3s` |
 
-k3s starts automatically with the machine. A Helm rollback does not undo database migrations.
+k3s starts automatically with the machine. Returning to a previous version does not undo database migrations.
 
-**Start again from zero on k3s (erases all its data):**
+**Start again from zero on k3s (erases all its data).** With Argo CD, delete its application first, as shown above:
 
 ```bash
 helm -n ctf uninstall ctf
@@ -1016,9 +1068,9 @@ kubectl -n ctf delete pvc --all
 
 1. Change the code and its tests.
 2. `./scripts/run-tests.sh`
-3. `./scripts/k8s-deploy.sh`
-4. `./scripts/verify-k8s.py`
-5. `git add`, `git status`, `git commit`, `git push`
+3. `git add`, `git status`, `git commit`, `git push`
+4. Wait for CI, then for Argo CD: `kubectl -n argocd get application ctf`
+5. `./scripts/verify-k8s.py`
 
 **To change a table:** edit `app/models.py`, add a file such as `0002_...py` in `migrations/versions/`, and run `alembic check` as in [step 1.7](#17-check-phase-1). Never edit a migration that has already been deployed.
 
@@ -1079,7 +1131,9 @@ kubectl -n ctf delete pvc --all
 - **One copy of each database**, and no backups.
 - **Containers share the kernel of the machine.** A kernel vulnerability could allow an escape. gVisor would add a layer.
 - **Autoscaling is configured but has not been load-tested.**
-- **Challenge images exist only in the local k3s.** If it deletes them because the disk is full, run `k8s-deploy.sh` again.
+- **Without Argo CD, challenge images exist only in the local k3s.** If it deletes them because the disk is full, run `k8s-deploy.sh` again.
+- **Argo CD is administrator of the cluster**, its default. The project `ctf` limits what the application can do, not what someone who takes control of Argo CD could do.
+- **Whoever can push to the branch `deploy` controls the platform.** Protect it like `main`.
 
 ---
 
@@ -1116,5 +1170,6 @@ The code was written with an AI assistant (Claude). The project owner made the d
 - [ ] `./scripts/verify-stack.sh` ends with `Stack verified.` (Compose running)
 - [ ] `./scripts/test-challenges.py` shows three `PASS` lines
 - [ ] `./scripts/verify-k8s.py` ends with `Kubernetes deployment verified.` (k3s running)
+- [ ] `./scripts/verify-argocd.sh` ends with `GitOps verified.` (Argo CD installed)
 - [ ] `git status` is clean, and `.env` was never committed: `git log --all --oneline -- .env` prints nothing
 - [ ] You can explain, without notes: why flags are not stored, what happens if RabbitMQ is down, and what an attacker can do from a challenge pod

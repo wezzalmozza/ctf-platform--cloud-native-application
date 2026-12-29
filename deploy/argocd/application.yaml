@@ -1,0 +1,47 @@
+# What the application may do: one repository, two namespaces.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: ctf
+  namespace: argocd
+spec:
+  sourceRepos:
+    - https://github.com/wezzalmozza/ctf-platform--cloud-native-application.git
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: ctf }
+    - { server: https://kubernetes.default.svc, namespace: challenges }
+  # The chart creates the challenges namespace; nothing else is cluster-wide.
+  clusterResourceWhitelist:
+    - { group: "", kind: Namespace, name: challenges }
+---
+# The branch "deploy" is written by CI (scripts/ci-release.sh) only after every
+# check has passed. It holds the chart, and the image tag in release.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ctf
+  namespace: argocd
+  annotations:
+    # Kubernetes computes the differences, so its default values are not seen as changes.
+    argocd.argoproj.io/compare-options: ServerSideDiff=true
+# No finalizer: deleting this Application leaves the platform running.
+spec:
+  project: ctf
+  source:
+    repoURL: https://github.com/wezzalmozza/ctf-platform--cloud-native-application.git
+    targetRevision: deploy
+    path: chart
+    helm:
+      releaseName: ctf
+      valueFiles: [values.yaml, release.yaml]
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ctf
+  syncPolicy:
+    automated:
+      prune: true # removed from Git: removed from the cluster
+      selfHeal: true # changed by hand: put back
+    syncOptions: [ServerSideApply=true]
+    retry:
+      limit: 5
+      backoff: { duration: 10s, factor: 2, maxDuration: 3m }

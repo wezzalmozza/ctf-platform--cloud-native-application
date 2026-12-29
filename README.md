@@ -204,12 +204,12 @@ The project is developed incrementally to ensure that every component is tested 
 
 | Phase | Description | Status |
 |---|---|---|
-| 1 | Backend microservices and PostgreSQL | Planned |
-| 2 | RabbitMQ, Redis and real-time scoreboard | Planned |
-| 3 | Keycloak integration and React frontend | Planned |
-| 4 | Kubernetes deployment with Helm | Planned |
-| 5 | Dynamic challenge provisioning and isolation | Planned |
-| 6 | CI/CD and GitOps with Argo CD | Planned |
+| 1 | Backend microservices and PostgreSQL | Done |
+| 2 | RabbitMQ, Redis and real-time scoreboard | Done |
+| 3 | Keycloak integration and React frontend | Done |
+| 4 | Kubernetes deployment with Helm | Done |
+| 5 | Dynamic challenge provisioning and isolation | Done |
+| 6 | CI/CD and GitOps with Argo CD | In progress |
 | 7 | Monitoring and observability | Planned |
 | 8 | Security testing and hardening | Planned |
 

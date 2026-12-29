@@ -3,6 +3,11 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 export KUBECONFIG=$HOME/.kube/ctf-k3s.yaml
+if kubectl -n argocd get application ctf >/dev/null 2>&1; then
+  echo "Argo CD manages the platform and would undo this deployment: push to main instead." >&2
+  echo "To deploy by hand again: kubectl -n argocd delete application ctf" >&2
+  exit 1
+fi
 registry=ctf-platform
 # A new tag each time, otherwise Kubernetes would keep the old pods.
 tag=dev-$(date +%Y%m%d%H%M%S)
@@ -20,12 +25,7 @@ sudo -v
 docker save "${images[@]}" | sudo "$(command -v k3s)" ctr images import -
 
 echo "== Namespace and secrets =="
-kubectl create namespace ctf --dry-run=client -o yaml | kubectl apply -f -
-kubectl label namespace ctf --overwrite pod-security.kubernetes.io/enforce=restricted
-# PUBLIC_URL is Compose's address; the chart has its own.
-kubectl -n ctf create secret generic ctf-secrets --dry-run=client -o yaml \
-  --from-env-file=<(grep -vE '^(#|PUBLIC_URL=|$)' .env) |
-  kubectl apply --server-side -f -
+./scripts/k8s-secrets.sh
 
 echo "== Helm (a few minutes the first time) =="
 helm upgrade --install ctf deploy/helm/ctf-platform --namespace ctf \
