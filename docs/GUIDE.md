@@ -96,6 +96,8 @@ flowchart TD
 ./scripts/verify-k8s.py          # tests everything, adds the challenges
 ```
 
+**Already installed?** Go to [Host the platform, then see it](#host-the-platform-then-see-it): the commands to start it and to open the website, Grafana and Argo CD.
+
 **Machine:** Linux, 4 CPU, 8 GB of RAM, 40 GB of free disk. This project was built on Kali Linux with 8 CPU and 7.7 GB of RAM. With 8 GB, do not run the Compose stack and k3s at the same time.
 
 **Useful knowledge:** the Linux terminal, basic Git, basic Python, what an HTTP API is. Kubernetes concepts are explained when they appear.
@@ -991,28 +993,106 @@ git push origin main
 - **The project `ctf` limits the application** to one repository and two namespaces.
 - **The interface is not exposed.** It is reached with `kubectl port-forward`.
 
-**Commands**
+**1. Let CI write the branch `deploy`**
 
-Push first, and wait until all the CI jobs are green: the branch `deploy` must exist. The 9 packages must be public on GitHub, because the cluster downloads them without a password.
+1. Write `ci-release.sh`. It puts two things on the branch: the chart, and a file `release.yaml` with the address of the images and their tag.
+2. In [`ci.yml`](../.github/workflows/ci.yml), add the job `release`. It has `needs: images`, so it runs only when everything else passed, only on `main`, and it alone has `contents: write`.
 
 ```bash
-./scripts/argocd-install.sh
-./scripts/verify-argocd.sh
-./scripts/verify-k8s.py
+chmod +x scripts/ci-release.sh
+git add -A && git status
+git commit -m "ci: publish releases to the branch deploy"
+git push origin main
 ```
 
-The first one replaces the images built on your machine by those from CI. The data is kept.
+**Check:** when all the CI jobs are green, the branch exists and its last commit is named `deploy:` followed by the id of yours.
 
-**Check:** `verify-argocd.sh` must end with `GitOps verified.` It stops the website by hand, and Argo CD must start it again.
+```bash
+git fetch origin deploy
+git log -1 --oneline FETCH_HEAD
+git show FETCH_HEAD:chart/release.yaml
+```
 
-**To open the interface:**
+**2. Make the repository and the images readable**
+
+The cluster downloads both without a password, so both must be public:
+
+- the repository: on GitHub, **Settings**, then **General**;
+- each of the 9 packages: on its page, **Package settings**, then **Change visibility**.
+
+**Check:** this must work without being logged in. Replace the address with `registry` and `tag` from `release.yaml`:
+
+```bash
+docker logout ghcr.io
+docker pull <registry>/teams:<tag>
+```
+
+**3. Describe the application**
+
+Write `deploy/argocd/values.yaml` and `application.yaml`. **Put the address of your own repository in `application.yaml`, in both places** (`sourceRepos` and `repoURL`): with the address of this project, your cluster would deploy someone else's code.
+
+The important settings:
+
+| Setting | Effect |
+|---|---|
+| `targetRevision: deploy`, `path: chart` | Which branch and folder to follow |
+| `valueFiles: [values.yaml, release.yaml]` | The chart's settings, then the image tag |
+| `prune: true` | Removed from Git: removed from the cluster |
+| `selfHeal: true` | Changed by hand: put back |
+
+**4. Install**
+
+Write the three other scripts, then:
+
+```bash
+chmod +x scripts/k8s-secrets.sh scripts/argocd-install.sh scripts/verify-argocd.sh
+./scripts/argocd-install.sh             # a few minutes the first time
+```
+
+What it does:
+
+1. Stops if the branch `deploy` does not exist.
+2. Creates `ctf-secrets` from `.env`.
+3. Downloads the Argo CD chart at a fixed version, verifies its checksum and installs it in the namespace `argocd`.
+4. Creates the application, then waits until it is `Synced` (identical to Git) and `Healthy` (everything works).
+
+The images built on your machine are replaced by those from CI. The data is kept.
+
+**5. Check**
+
+```bash
+./scripts/verify-argocd.sh
+./scripts/verify-k8s.py                 # after the first one, which stops the website for a few seconds
+```
+
+**Check:** they must end with `GitOps verified.` and `Kubernetes deployment verified.` The first one performs:
+
+| Section | Tests |
+|---|---|
+| Git and cluster | The cluster is at the last commit of `deploy`, and the 6 applications run the images built by CI |
+| A manual change is undone | It stops the website by hand, and Argo CD must start it again |
+| Limits | Argo CD manages no Secret |
+
+**6. Open the interface**
+
+The user is `admin`. The first command prints the password; the second must stay running:
 
 ```bash
 kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
 kubectl -n argocd port-forward svc/argocd-server 8443:443
 ```
 
-Then open `https://localhost:8443` with the user `admin`. The browser warns about the certificate because Argo CD signed it itself.
+Then open <https://localhost:8443>. The browser warns about the certificate because Argo CD signed it itself.
+
+**Commit, only after the check passes**
+
+```bash
+git add -A && git status
+git commit -m "feat: add continuous deployment with argo CD"
+git push origin main
+```
+
+**From now on, a push to `main` is a deployment.** Do not run `k8s-deploy.sh` any more: Argo CD would undo it.
 
 ### 5.3 Monitoring with Prometheus, Grafana and Loki
 
@@ -1026,13 +1106,23 @@ Then open `https://localhost:8443` with the user `admin`. The browser warns abou
 | Alloy | Reads the logs of the pods and sends them to Loki |
 | Grafana | Displays metrics and logs |
 
-**Files**
+**The path of the data**
+
+1. Each service counts its requests and shows the totals on `/metrics`. Prometheus comes to read them.
+2. Each service writes its logs as usual. Alloy reads them and sends them to Loki.
+3. Grafana asks Prometheus and Loki, and draws the dashboard.
+
+**Before starting:** steps 5.1 and 5.2 must work, and `free -h` must show at least 1.5 GB in the column `available`. Monitoring uses about 800 MB.
+
+**Files**, in the order to write them
 
 | File | Purpose |
 |---|---|
-| [`services/common/ctf_common/metrics.py`](../services/common/ctf_common/metrics.py) | Adds `/metrics` to each service |
+| [`services/common/ctf_common/metrics.py`](../services/common/ctf_common/metrics.py) | Adds `/metrics` to a service |
+| [`services/common/tests/test_metrics.py`](../services/common/tests/test_metrics.py) | Its test |
 | [`deploy/monitoring/prometheus-values.yaml`](../deploy/monitoring/prometheus-values.yaml) | Prometheus and Grafana, reduced for 8 GB of RAM |
-| [`deploy/monitoring/loki-values.yaml`](../deploy/monitoring/loki-values.yaml), [`alloy-values.yaml`](../deploy/monitoring/alloy-values.yaml) | The logs |
+| [`deploy/monitoring/loki-values.yaml`](../deploy/monitoring/loki-values.yaml) | Loki in a single pod |
+| [`deploy/monitoring/alloy-values.yaml`](../deploy/monitoring/alloy-values.yaml) | Which logs to read and where to send them |
 | [`deploy/monitoring/resources.yaml`](../deploy/monitoring/resources.yaml) | What Prometheus reads, the 6 alerts, the NetworkPolicy |
 | [`deploy/monitoring/dashboard.json`](../deploy/monitoring/dashboard.json) | The "CTF Platform" dashboard |
 | [`scripts/monitoring-install.sh`](../scripts/monitoring-install.sh) | Installs everything |
@@ -1048,31 +1138,232 @@ Then open `https://localhost:8443` with the user `admin`. The browser warns abou
 - **Alerts are displayed, not sent.** Sending them needs Alertmanager and an address to write to.
 - **Short retention:** 5 days of metrics, 3 days of logs.
 
-**Commands**
+**1. Add the metrics to the services**
 
-Push first and wait for Argo CD, because the services must have `/metrics`:
+1. Add `prometheus-fastapi-instrumentator` to `dependencies` in [`services/common/pyproject.toml`](../services/common/pyproject.toml), and its exact version to the `requirements.txt` of `common` and of the five services.
+2. Write `metrics.py` and its test.
+3. In the `app/main.py` of the five services, add two lines:
+
+   ```python
+   from ctf_common.metrics import add_metrics
+
+   add_metrics(app)        # after app = FastAPI(...)
+   ```
+
+4. In [`services/submissions/app/main.py`](../services/submissions/app/main.py), create the counter `ctf_flag_attempts_total` and increase it once the attempt is saved. [`test_submissions.py`](../services/submissions/tests/test_submissions.py) checks it.
+
+**2. Let Prometheus through the firewall**
+
+Everything is denied by default, so without this step Prometheus reads nothing:
+
+- in [`values.yaml`](../deploy/helm/ctf-platform/values.yaml), section `network`, add `prometheus` to the `clients` of the five services;
+- in [`network-policies.yaml`](../deploy/helm/ctf-platform/templates/network-policies.yaml), add the case `prometheus`. It is in another namespace, so the rule needs a `namespaceSelector`, as for Traefik.
+
+**3. Test, then deploy the services**
 
 ```bash
+./scripts/run-tests.sh
+helm lint deploy/helm/ctf-platform
+git add -A && git status
+git commit -m "feat: add metrics to the services"
 git push origin main
-kubectl -n argocd get application ctf   # Synced and Healthy, after CI
-./scripts/monitoring-install.sh
-./scripts/verify-monitoring.py
 ```
 
-**Check:** the last command must end with `Monitoring verified.`
+Wait until all the CI jobs are green, then about three minutes for Argo CD.
 
-**To open Grafana:**
+**Check:** the new version is running when this prints lines starting with `http_` or `python_`. `Synced` and `Healthy` are not enough: the old version shows them too.
+
+```bash
+kubectl -n ctf exec deploy/teams -c teams -- python -c \
+  "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8000/metrics').read().decode()[:600])"
+```
+
+`HTTP Error 404` means that the old version is still there: wait.
+
+**4. Write the configuration**
+
+Create `deploy/monitoring/` and write its four YAML files. A values file contains only what differs from the chart's defaults. To read these defaults, give Helm the address of a chart, found in `monitoring-install.sh`:
+
+```bash
+helm show values https://github.com/grafana/helm-charts/releases/download/alloy-1.17.0/alloy-1.17.0.tgz | less
+```
+
+The six alerts, in `resources.yaml`:
+
+| Alert | Fires when |
+|---|---|
+| `CtfServiceDown` | A service has had no working pod for 2 minutes |
+| `CtfDatabaseDown` | PostgreSQL, Redis or RabbitMQ has not been ready for 2 minutes |
+| `CtfServerErrors` | More than 5% of a service's answers are errors (5xx) for 5 minutes |
+| `CtfInstancesFull` | No room is left for new challenge instances for 5 minutes |
+| `CtfFlagBruteforce` | More than 20 flag attempts are refused in 5 minutes |
+| `MachineMemoryLow` | More than 90% of the machine's memory is used for 5 minutes |
+
+**5. Write the dashboard**
+
+Copy [`dashboard.json`](../deploy/monitoring/dashboard.json): nobody writes such a file by hand. To make your own, install with this one first (point 6), create a dashboard in Grafana with the queries below, export it as JSON and replace the file. Keep the `uid` `ctf-platform`, which the address and the check use.
+
+| Panel | Query, simplified |
+|---|---|
+| Services answering | `count(up{job="monitoring/ctf-services"} == 1)` |
+| Challenge instances | `kube_resourcequota{namespace="challenges", resource="pods", type="used"}` |
+| Correct flags, last 24 h | `increase(ctf_flag_attempts_total{result="correct"}[24h])` |
+| Active alerts | `count(ALERTS{alertstate="firing"})` |
+| Requests per second | `sum by (service) (rate(http_requests_total[5m]))` |
+| Response time, 95th percentile | `histogram_quantile(0.95, sum by (service, le) (rate(http_request_duration_seconds_bucket[5m])))` |
+| Server errors per second | The same as requests, with `status=~"5.."` |
+| Flag attempts | `ctf_flag_attempts_total`, and the requests with `status="429"` |
+| Memory by component | `sum by (container) (container_memory_working_set_bytes{namespace="ctf"})` |
+| Memory of the machine | `node_memory_working_set_bytes`, divided by the capacity of the node |
+| Warnings and errors in the logs | Loki: `{namespace="ctf"} \|~ "WARN\|ERROR\|CRITICAL"` |
+
+**6. Install**
+
+Write the two scripts, then:
+
+```bash
+chmod +x scripts/monitoring-install.sh scripts/verify-monitoring.py
+./scripts/monitoring-install.sh         # about 5 minutes the first time
+kubectl -n monitoring get pods          # 6 pods, all Running
+```
+
+What it does:
+
+1. Downloads the three charts at fixed versions and verifies their checksums. To change a version, change its address and put the result of `sha256sum` on the new file.
+2. Creates the namespace `monitoring`, with Pod Security `restricted`.
+3. Creates a random Grafana password, only if there is none yet.
+4. Loads the dashboard, then installs Prometheus with Grafana, the alerts, Loki and Alloy.
+
+It can be run again safely: this is how a change in `deploy/monitoring/` is applied.
+
+**7. Check**
+
+```bash
+./scripts/verify-monitoring.py
+./scripts/verify-k8s.py                 # the platform still works, and this creates activity to look at
+```
+
+**Check:** they must end with `Monitoring verified.` and `Kubernetes deployment verified.` The first one performs:
+
+| Section | Tests |
+|---|---|
+| Metrics | Prometheus reads the five services, the flag attempts and Kubernetes |
+| Alerts | The 6 alerts are loaded, and none has an error |
+| Logs | Loki receives the logs, without the health checks |
+| Grafana | The dashboard is installed, both sources answer, every metric query is valid |
+| Private | The platform cannot reach the monitoring, and `/metrics` is not public |
+
+**8. Open Grafana**
+
+The user is `admin`. The first command prints the password; the second must stay running:
 
 ```bash
 kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d; echo
 kubectl -n monitoring port-forward svc/prometheus-grafana 3000:80
 ```
 
-Then open `http://localhost:3000/d/ctf-platform` with the user `admin`. For the logs: **Explore**, then **Loki**, with a query such as `{namespace="ctf", container="submissions"}`.
+Then open <http://localhost:3000/d/ctf-platform>.
+
+- **What you must see:** `5` services answering, and curves after `verify-k8s.py`. "Server errors" shows `No data` when there are none.
+- **The logs:** **Explore**, then **Loki**, with a query such as `{namespace="ctf", container="submissions"}`.
+- **`duplicate key` errors from PostgreSQL** are normal after `verify-k8s.py`: it tries to add challenges that already exist.
+
+To see the alerts and their state, open <http://localhost:9090/alerts> after:
+
+```bash
+kubectl -n monitoring port-forward svc/monitoring-prometheus 9090:9090
+```
+
+**Commit, only after the check passes**
+
+```bash
+git add -A && git status
+git commit -m "feat: add monitoring with prometheus, grafana and loki"
+git push origin main
+```
 
 ---
 
 ## 9. Daily operations
+
+### Host the platform, then see it
+
+Everything runs on your own machine. Run the commands from the project folder.
+
+**A. The first time, on a new machine**
+
+Install the tools from [step 0.1](#01-install-the-tools), then clone the repository and enter its folder. If it is your own copy, first do points 1 to 3 of [step 5.2](#52-continuous-deployment-with-argo-cd).
+
+```bash
+./step0-setup.sh                        # checks the tools, enables the Git hook
+./scripts/gen-env.sh                    # creates .env with random secrets
+./scripts/k3s-install.sh                # installs Kubernetes (asks for sudo)
+echo 'export KUBECONFIG=$HOME/.kube/ctf-k3s.yaml' >> ~/.zshrc    # ~/.bashrc with bash
+source ~/.zshrc
+./scripts/argocd-install.sh             # installs Argo CD, which deploys the platform
+CTF_URL=http://ctf.localhost:30080 ./scripts/seed-challenges.py    # adds the 3 challenges
+./scripts/monitoring-install.sh         # installs Prometheus, Grafana and Loki
+```
+
+Run them one by one, and continue only if the previous one succeeded. Then check everything:
+
+```bash
+./scripts/verify-argocd.sh              # GitOps verified.
+./scripts/verify-k8s.py                 # Kubernetes deployment verified.
+./scripts/verify-monitoring.py          # Monitoring verified.
+```
+
+**B. Every other day**
+
+There is nothing to install again: k3s starts with the machine, and the platform with it. Wait a few minutes after a boot, then:
+
+```bash
+sudo systemctl start k3s                # only if you had stopped it
+kubectl get pods -A                     # everything Running or Completed
+kubectl -n argocd get application ctf   # Synced and Healthy
+```
+
+**C. See it in the browser**
+
+| What | Address | User | First run |
+|---|---|---|---|
+| The platform | <http://ctf.localhost:30080> | `player1`, `player2` or `ctfadmin` | Nothing |
+| Grafana: metrics and logs | <http://localhost:3000/d/ctf-platform> | `admin` | Command 1 |
+| Argo CD: deployments | <https://localhost:8443> | `admin` | Command 2 |
+| Prometheus: alerts | <http://localhost:9090/alerts> | None | Command 3 |
+
+Each command needs its own terminal and must stay running. `Ctrl+C` closes the access, not the program:
+
+```bash
+kubectl -n monitoring port-forward svc/prometheus-grafana 3000:80            # 1
+kubectl -n argocd port-forward svc/argocd-server 8443:443                    # 2
+kubectl -n monitoring port-forward svc/monitoring-prometheus 9090:9090       # 3
+```
+
+To read the passwords:
+
+```bash
+grep DEV_USER_PASSWORD .env             # the platform: the same for the three users
+kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d; echo
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+```
+
+**D. Watch the dashboard move**
+
+1. Open the platform and Grafana side by side.
+2. On the platform, log in as `player1`, create a team if you do not have one, and click **Start instance**.
+3. Submit a wrong flag.
+4. Within about a minute, Grafana shows one more challenge instance, the requests, and the wrong flag in "Flag attempts".
+
+To create more activity in one command: `./scripts/verify-k8s.py`. It stops the running instances of the test teams.
+
+**E. Stop**
+
+```bash
+sudo /usr/local/bin/k3s-killall.sh      # stops everything, keeps the data
+```
+
+> These addresses work on this machine only, on purpose: the challenges are vulnerable. Do not open them to a network.
 
 ### Docker Compose
 
@@ -1098,6 +1389,9 @@ Then open `http://localhost:3000/d/ctf-platform` with the user `admin`. For the 
 | Running challenges | `kubectl -n challenges get pods` |
 | Memory and CPU | `kubectl top pods -n ctf` |
 | Autoscaling | `kubectl -n ctf get hpa` |
+| Open Grafana | [Step 5.3](#53-monitoring-with-prometheus-grafana-and-loki), point 8 |
+| Change an alert or the dashboard | Edit `deploy/monitoring/`, then `./scripts/monitoring-install.sh` and `./scripts/verify-monitoring.py` |
+| Memory used by the monitoring | `kubectl top pods -n monitoring` |
 | Remove the monitoring, **with its data** | `kubectl -n monitoring delete prometheus --all && helm -n monitoring uninstall alloy loki prometheus && kubectl delete namespace monitoring` |
 | Deployment history | `git fetch && git log origin/deploy` (without Argo CD: `helm -n ctf history ctf`) |
 | Return to a previous version | `git revert` the change on `main` and push (without Argo CD: `helm -n ctf rollback ctf <revision>`) |
@@ -1143,6 +1437,9 @@ kubectl -n ctf delete pvc --all
 | `BackOff` on the `migrate` containers | PostgreSQL's image was still downloading | Wait: they retry by themselves |
 | A commit contains unwanted files | A script ran `git add -A` and committed by itself | Never commit automatically; read `git status` first |
 | Trivy found 5 fixable CRITICAL vulnerabilities in the frontend | The base image `nginx-unprivileged` had not been rebuilt for two months | Use the official `nginx` image, update its packages, and configure it to run without root |
+| `verify-k8s.py`: `409 Stop another instance first` | Bug in the check: a stopped pod disappears from the API's list at once, but keeps its place until it is really gone | Wait for the pod itself with `kubectl wait --for=delete` |
+| `verify-monitoring.py`: `FAIL Prometheus reads the five services` | The monitoring was installed before the version of the services with `/metrics` was deployed | Wait for CI and Argo CD, then run the check again |
+| `git push`: `could not read Username` | The command ran where Git could not ask for the login | Run it in a normal terminal, with a GitHub personal access token as password |
 | Docker options ignored in a test | zsh does not split variables into words like bash | Put such commands in a script starting with `#!/usr/bin/env bash` |
 
 **The lesson:** when a security check fails, find out which side is wrong. Ask the system directly, for example the Kubernetes API, before changing either the platform or the test.
@@ -1158,6 +1455,11 @@ kubectl -n ctf delete pvc --all
 | `password authentication failed` | `.env` was regenerated after the database was created: put the old values back, or reset the data |
 | Every API call answers `401` | The address in the browser must be exactly `PUBLIC_URL` (Compose) or `publicUrl` (Helm) |
 | A change in `ctf-realm.json` has no effect | It is imported only once: change it in Keycloak, or reset the data |
+| `The branch 'deploy' does not exist yet` | Look at the CI jobs on GitHub: `release` runs only if all the others are green |
+| Pod in `ImagePullBackOff` for a `ghcr.io/...` image | The package is not public: change its visibility on GitHub |
+| A push changes nothing on the cluster | Normal for documentation. Otherwise check CI, then `kubectl -n argocd get application ctf` |
+| Every panel of Grafana is empty | `kubectl -n monitoring get pods`, then `./scripts/verify-monitoring.py`: the first `FAIL` shows which part is broken |
+| `localhost:3000` does not answer | `kubectl port-forward` must stay running in its terminal |
 | `429` when submitting a flag | Limit of 5 attempts per minute: wait |
 
 **A method for any pod problem:** `get pods` (which one?), then `describe pod` (what does Kubernetes say?), then `logs` (what does the application say?).
@@ -1203,7 +1505,8 @@ The code was written with an AI assistant (Claude). The project owner made the d
 | First backend | Started the first containers | Wrote PostgreSQL and a first Challenges service |
 | Full application | Decided to move faster with larger batches; ran the stack, reported 6 failed checks | Wrote the 5 services, the frontend and Compose; found that the 6 failures were bugs in the check |
 | Challenges and k3s | Installed k3s, deployed, ran the attack tests, reported 2 problems | Wrote the challenges, the chart and the scripts; fixed the sudo path and the permission check |
-| Git | Reviewed, committed and pushed everything | Never committed or pushed |
+| Monitoring | Asked for the installation, pushed the code | Wrote the metrics, the configuration, the dashboard and the scripts; installed and checked them on the cluster; fixed a bug in `verify-k8s.py` |
+| Git | Pushed everything; reviewed and committed everything before the monitoring | Committed the monitoring, at the owner's request; never pushed |
 
 **Main commits**
 
@@ -1213,8 +1516,12 @@ The code was written with an AI assistant (Claude). The project owner made the d
 | `0495ce0` | Secret scanning and Phase 0 verification |
 | `2ed4239` | Microservices, frontend, Compose stack |
 | `337c541` | Challenges and hardened k3s deployment |
+| `17cc2a0` | CI pipeline |
+| `93a93c3` | Continuous deployment with Argo CD |
+| `d0cd110` | Metrics and monitoring |
+| `3a14b14` | Fix of `verify-k8s.py` |
 
-**Differences from this guide:** in reality, Phases 1 and 2 were written together, and the Instances service came before the challenges. The first Challenges service used a temporary admin key and a script called `verify-phase1.sh`; Keycloak and `verify-stack.sh` replaced them. The guide shows the order that is easiest to follow alone.
+**Differences from this guide:** in reality, Phases 1 and 2 were written together, and the Instances service came before the challenges. The first Challenges service used a temporary admin key and a script called `verify-phase1.sh`; Keycloak and `verify-stack.sh` replaced them. The metrics and the monitoring were one commit, and the monitoring was installed while CI was still running. The guide shows the order that is easiest to follow alone.
 
 ---
 
