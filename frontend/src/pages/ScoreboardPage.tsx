@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Rank } from "../api";
+import { Counter, Glitch, Loading, PageTitle } from "../components/ui";
 
 function useLiveRanking() {
   const [ranking, setRanking] = useState<Rank[]>();
@@ -32,37 +33,49 @@ function useLiveRanking() {
   return { ranking, live };
 }
 
+const MEDALS = ["text-amber", "text-slate-300", "text-orange-400"];
+
 export function ScoreboardPage() {
   const { ranking, live } = useLiveRanking();
+  const best = ranking?.[0]?.points || 1;
   return (
     <>
-      <h1>
-        Scoreboard{" "}
-        <span className={`text-sm ${live ? "text-emerald-400" : "text-amber-400"}`}>
-          {live ? "● live" : "○ connecting…"}
-        </span>
-      </h1>
-      {ranking?.length === 0 && <p>No team has scored yet.</p>}
-      {ranking && ranking.length > 0 && (
-        <table className="card w-full text-left">
-          <thead className="text-slate-400">
-            <tr>
-              <th className="p-3">#</th>
-              <th className="p-3">Team</th>
-              <th className="p-3 text-right">Points</th>
-            </tr>
-          </thead>
-          <tbody>
-            {ranking.map((row) => (
-              <tr key={row.team_id} className="border-t border-slate-800">
-                <td className="p-3">{row.rank}</td>
-                <td className="p-3">{row.team}</td>
-                <td className="p-3 text-right">{row.points}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      <PageTitle command="tail -f scoreboard.log">
+        <Glitch>Scoreboard</Glitch>
+      </PageTitle>
+      <p
+        role="status"
+        className={`mb-6 flex items-center gap-3 text-sm ${live ? "text-neon" : "text-amber"}`}
+      >
+        <span className="animate-pulse-dot h-2 w-2 rounded-full bg-current" />
+        {live ? "live" : "connecting…"}
+      </p>
+      {!ranking && live && <Loading />}
+      {ranking?.length === 0 && <p className="text-muted">No team has scored yet. Be the first!</p>}
+      <ol className="space-y-3">
+        {ranking?.map((row, index) => (
+          <li
+            key={row.team_id}
+            className="card animate-rise flex items-center gap-5 py-4!"
+            style={{ animationDelay: `${Math.min(index, 12) * 60}ms` }}
+          >
+            <span
+              className={`w-10 font-display text-xl font-bold ${MEDALS[row.rank - 1] ?? "text-muted"}`}
+            >
+              {row.rank}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="mb-2 truncate font-semibold text-white">{row.team}</p>
+              <div className="h-1.5 rounded-full bg-line">
+                <div className="bar" style={{ width: `${(row.points / best) * 100}%` }} />
+              </div>
+            </div>
+            <span className="font-display text-lg font-bold text-neon tabular-nums">
+              <Counter value={row.points} />
+            </span>
+          </li>
+        ))}
+      </ol>
     </>
   );
 }

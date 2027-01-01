@@ -55,7 +55,7 @@ jobs:
           semgrep scan --error --severity ERROR --metrics=off
           --config p/default --config p/python --config p/typescript --config p/dockerfile
           --exclude challenges/web-sqli --exclude challenges/web-xss
-          --exclude challenges/crypto-basic .
+          --exclude challenges/crypto-basic --exclude challenges/kit .
 
   helm-chart:
     runs-on: ubuntu-24.04
@@ -83,7 +83,7 @@ jobs:
       - run: ./scripts/verify-stack.sh
       - name: Challenges can be solved
         run: |
-          for c in web-sqli web-xss crypto-basic; do
+          for c in web-sqli web-xss crypto-basic kit; do
             docker build -q -t "ctf-platform/challenge-$c:dev" "challenges/$c"
           done
           ./scripts/test-challenges.py
@@ -111,6 +111,7 @@ jobs:
           - { name: challenge-web-sqli, context: challenges/web-sqli, dockerfile: challenges/web-sqli/Dockerfile, vulnerable: true }
           - { name: challenge-web-xss, context: challenges/web-xss, dockerfile: challenges/web-xss/Dockerfile, vulnerable: true }
           - { name: challenge-crypto-basic, context: challenges/crypto-basic, dockerfile: challenges/crypto-basic/Dockerfile, vulnerable: true }
+          - { name: challenge-kit, context: challenges/kit, dockerfile: challenges/kit/Dockerfile, vulnerable: true }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }

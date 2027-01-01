@@ -70,6 +70,9 @@ spec:
             {{- range .slugs }}
             {{- $_ := set $images . (printf "%s/challenge-%s:%s" $.Values.image.registry . (toString $.Values.image.tag)) }}
             {{- end }}
+            {{- range .kitSlugs }}
+            {{- $_ := set $images . (printf "%s/challenge-kit:%s" $.Values.image.registry (toString $.Values.image.tag)) }}
+            {{- end }}
             - { name: NAMESPACE, value: {{ .namespace | quote }} }
             - { name: CHALLENGE_IMAGES, value: {{ toJson $images | quote }} }
             - { name: INSTANCES_DOMAIN, value: {{ .domain | quote }} }

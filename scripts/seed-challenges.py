@@ -1,34 +1,8 @@
 #!/usr/bin/env python3
-"""Adds the three initial challenges to the catalog. Safe to run again."""
+"""Adds the challenges of catalog.py to the catalog. Safe to run again."""
 
+from catalog import CHALLENGES
 from ctf_dev import login, request
-
-CHALLENGES = [
-    {
-        "title": "Login Bypass",
-        "slug": "web-sqli",
-        "category": "web",
-        "difficulty": "easy",
-        "points": 100,
-        "description": "This login form trusts its visitors a little too much. Log in as admin.",
-    },
-    {
-        "title": "Reflections",
-        "slug": "web-xss",
-        "category": "web",
-        "difficulty": "medium",
-        "points": 200,
-        "description": "The admin opens every link you send. Steal the admin's cookie.",
-    },
-    {
-        "title": "Weak Cipher",
-        "slug": "crypto-basic",
-        "category": "crypto",
-        "difficulty": "easy",
-        "points": 100,
-        "description": "A short repeating key protects this message. Recover the flag.",
-    },
-]
 
 token = login("ctfadmin")
 for challenge in CHALLENGES:

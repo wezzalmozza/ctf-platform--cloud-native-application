@@ -31,4 +31,4 @@ initAuth()
       </StrictMode>,
     ),
   )
-  .catch(() => root.render(<p className="p-8">The login service is unavailable.</p>));
+  .catch(() => root.render(<p className="p-8 text-amber">⚠ The login service is unavailable.</p>));

@@ -100,7 +100,8 @@ def test_pod_is_locked_down(client, kube):
     assert container.security_context.read_only_root_filesystem is True
     assert container.security_context.capabilities.drop == ["ALL"]
     assert {"cpu", "memory", "ephemeral-storage"} <= container.resources.limits.keys()
-    assert container.env[0].value == flags.derive_flag(1, 1)
+    env = {variable.name: variable.value for variable in container.env}
+    assert env == {"FLAG": flags.derive_flag(1, 1), "CHALLENGE": "web-sqli"}
 
 
 def test_limit_per_team(client):

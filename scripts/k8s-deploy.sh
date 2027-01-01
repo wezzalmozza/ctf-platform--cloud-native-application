@@ -16,7 +16,7 @@ echo "== Build ($tag) =="
 ./scripts/build-images.sh "$registry" "$tag"
 images=()
 for i in teams challenges submissions scoreboard instances frontend \
-         challenge-web-sqli challenge-web-xss challenge-crypto-basic; do
+         challenge-web-sqli challenge-web-xss challenge-crypto-basic challenge-kit; do
   images+=("$registry/$i:$tag")
 done
 

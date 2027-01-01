@@ -173,7 +173,8 @@ ctf-platform/
 ├── challenges/
 │   ├── web-sqli/
 │   ├── web-xss/
-│   └── crypto-basic/
+│   ├── crypto-basic/
+│   └── kit/            # 21 more: web, crypto, osint, forensics, pwn, reverse
 │
 ├── infrastructure/
 │   ├── docker/

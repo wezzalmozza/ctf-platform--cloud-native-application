@@ -593,7 +593,7 @@ cd frontend && npm run build && cd ..
 | [`scripts/ctf_dev.py`](../scripts/ctf_dev.py) | Small API client used by the other scripts |
 | [`scripts/smoke-test.py`](../scripts/smoke-test.py) | Plays a complete user journey through Traefik |
 | [`scripts/verify-stack.sh`](../scripts/verify-stack.sh) | Database isolation, container hardening, then the smoke test |
-| [`scripts/seed-challenges.py`](../scripts/seed-challenges.py) | Adds the three challenges to the catalog |
+| [`scripts/seed-challenges.py`](../scripts/seed-challenges.py) | Adds the challenges of [`catalog.py`](../scripts/catalog.py) to the catalog: 24, four per category |
 
 ```bash
 chmod +x scripts/*.sh scripts/*.py
@@ -662,6 +662,16 @@ They all follow the same contract, so the platform can launch any of them the sa
 | `web-xss` | Search text displayed without escaping; a simulated admin visits the links you send | [`server.js`](../challenges/web-xss/server.js), [`bot.js`](../challenges/web-xss/bot.js), [`package.json`](../challenges/web-xss/package.json), [`Dockerfile`](../challenges/web-xss/Dockerfile), [`.dockerignore`](../challenges/web-xss/.dockerignore) |
 | `crypto-basic` | Short repeating XOR key, with a known beginning of the message | [`app.py`](../challenges/crypto-basic/app.py), [`Dockerfile`](../challenges/crypto-basic/Dockerfile) |
 
+**The kit: 21 more challenges in one image.** [`challenges/kit/`](../challenges/kit) holds the other challenges (web, crypto, osint, forensics, pwn, reverse). They follow the same contract, and the `CHALLENGE` variable, set by the Instances service, selects the one to start. One image means one package to build, scan and publish.
+
+| File | Content |
+|---|---|
+| [`main.py`](../challenges/kit/main.py), [`ctfweb.py`](../challenges/kit/ctfweb.py) | Start the selected challenge; shared web server |
+| `web.py`, `crypto.py`, `osint.py`, `forensics.py`, `pwn.py`, `reverse.py` | The challenges of each category. Files are generated at startup with the team's flag |
+| `src/` | C programs of the pwn and reverse challenges, compiled for x86-64 when the image is built |
+
+The pwn programs are attacked through a web page, because instances only accept HTTP. People and companies in the OSINT challenges are fictional.
+
 `web-xss` is the only one with npm dependencies:
 
 ```bash
@@ -686,7 +696,7 @@ chmod +x scripts/*.sh scripts/*.py
 ./scripts/test-challenges.py
 ```
 
-**Check:** three `PASS` lines. A challenge that cannot be solved is a bug, and so is one that crashes under its memory limit. This script catches both.
+**Check:** 24 `PASS` lines. A challenge that cannot be solved is a bug, and so is one that crashes under its memory limit. This script catches both.
 
 ### 3.2 The Instances service
 
@@ -860,7 +870,7 @@ chmod +x scripts/*.sh scripts/*.py
 
 What it does:
 
-1. Builds the 9 images with a new tag, based on the date. With an unchanged tag, Kubernetes would keep the old pods.
+1. Builds the 10 images with a new tag, based on the date. With an unchanged tag, Kubernetes would keep the old pods.
 2. Loads them into k3s, which does not see Docker's images. This step asks for your sudo password.
 3. Creates the `ctf` namespace and the `ctf-secrets` Secret from `.env`.
 4. Runs `helm upgrade --install` and waits until everything is ready.
@@ -933,7 +943,7 @@ git push origin main
 | `code-analysis` | Semgrep on the code | A finding has the `ERROR` level |
 | `helm-chart` | `helm lint`, then kubeconform on the generated YAML | The chart is invalid |
 | `end-to-end` | Starts the real stack, runs `verify-stack.sh`, solves the challenges | Any check fails |
-| `images` | Builds the 9 images, scans them with Trivy, publishes them to GHCR | A CRITICAL vulnerability has a fix available |
+| `images` | Builds the 10 images, scans them with Trivy, publishes them to GHCR | A CRITICAL vulnerability has a fix available |
 | `release` | Updates the branch `deploy` ([step 5.2](#52-continuous-deployment-with-argo-cd)) | The branch was changed by someone else |
 
 The first five run in parallel; `images` runs only if they all pass, then `release`. Pull requests go through everything except the publication and `release`.
@@ -955,7 +965,7 @@ git commit -m "ci: add test, scan and image pipeline"
 git push origin main
 ```
 
-**Check:** in the **Actions** tab on GitHub, all jobs must be green. The 9 images then appear under **Packages** on the account's page.
+**Check:** in the **Actions** tab on GitHub, all jobs must be green. The 10 images then appear under **Packages** on the account's page.
 
 ### 5.2 Continuous deployment with Argo CD
 
@@ -1018,7 +1028,7 @@ git show FETCH_HEAD:chart/release.yaml
 The cluster downloads both without a password, so both must be public:
 
 - the repository: on GitHub, **Settings**, then **General**;
-- each of the 9 packages: on its page, **Package settings**, then **Change visibility**.
+- each of the 10 packages: on its page, **Package settings**, then **Change visibility**.
 
 **Check:** this must work without being logged in. Replace the address with `registry` and `tag` from `release.yaml`:
 
@@ -1301,7 +1311,7 @@ Install the tools from [step 0.1](#01-install-the-tools), then clone the reposit
 echo 'export KUBECONFIG=$HOME/.kube/ctf-k3s.yaml' >> ~/.zshrc    # ~/.bashrc with bash
 source ~/.zshrc
 ./scripts/argocd-install.sh             # installs Argo CD, which deploys the platform
-CTF_URL=http://ctf.localhost:30080 ./scripts/seed-challenges.py    # adds the 3 challenges
+CTF_URL=http://ctf.localhost:30080 ./scripts/seed-challenges.py    # adds the 24 challenges
 ./scripts/monitoring-install.sh         # installs Prometheus, Grafana and Loki
 ```
 
@@ -1421,7 +1431,9 @@ kubectl -n ctf delete pvc --all
 
 **To change a table:** edit `app/models.py`, add a file such as `0002_...py` in `migrations/versions/`, and run `alembic check` as in [step 1.7](#17-check-phase-1). Never edit a migration that has already been deployed.
 
-**To add a challenge:** create `challenges/<slug>/` following the [contract](#31-the-three-vulnerable-applications), then add the slug to `values.yaml` (`instances.slugs`), `ci.yml`, `build-images.sh`, `k8s-deploy.sh`, `seed-challenges.py` and `solvers.py`.
+**To add a challenge to the kit:** write a function in the file of its category in `challenges/kit/`, then add the slug to `values.yaml` (`instances.kitSlugs`), `catalog.py` and `solvers.py`.
+
+**To add a challenge with its own image:** create `challenges/<slug>/` following the [contract](#31-the-three-vulnerable-applications), then add the slug to `values.yaml` (`instances.slugs`), `ci.yml`, `build-images.sh`, `k8s-deploy.sh`, `catalog.py` and `solvers.py`.
 
 ---
 
@@ -1530,7 +1542,7 @@ The code was written with an AI assistant (Claude). The project owner made the d
 - [ ] `./scripts/verify-phase0.sh` ends with `Phase 0 verified.`
 - [ ] `./scripts/run-tests.sh` shows `PASS` for the six packages
 - [ ] `./scripts/verify-stack.sh` ends with `Stack verified.` (Compose running)
-- [ ] `./scripts/test-challenges.py` shows three `PASS` lines
+- [ ] `./scripts/test-challenges.py` shows 24 `PASS` lines
 - [ ] `./scripts/verify-k8s.py` ends with `Kubernetes deployment verified.` (k3s running)
 - [ ] `./scripts/verify-argocd.sh` ends with `GitOps verified.` (Argo CD installed)
 - [ ] `./scripts/verify-monitoring.py` ends with `Monitoring verified.` (monitoring installed)

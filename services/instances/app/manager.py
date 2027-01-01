@@ -79,7 +79,7 @@ class InstanceManager:
             name = f"team-{team_id}-{slot}"
             try:
                 pod = self.core.create_namespaced_pod(
-                    self.settings.namespace, self._pod(name, team_id, challenge_id, image, flag)
+                    self.settings.namespace, self._pod(name, team_id, challenge_id, slug, image, flag)
                 )
                 break
             except ApiException as exc:
@@ -138,7 +138,7 @@ class InstanceManager:
         )
 
     def _pod(
-        self, name: str, team_id: int, challenge_id: int, image: str, flag: str
+        self, name: str, team_id: int, challenge_id: int, slug: str, image: str, flag: str
     ) -> client.V1Pod:
         ttl = self.settings.ttl_seconds
         return client.V1Pod(
@@ -171,7 +171,11 @@ class InstanceManager:
                     client.V1Container(
                         name="challenge",
                         image=image,
-                        env=[client.V1EnvVar(name="FLAG", value=flag)],
+                        env=[
+                            client.V1EnvVar(name="FLAG", value=flag),
+                            # Several challenges can share one image: this selects one.
+                            client.V1EnvVar(name="CHALLENGE", value=slug),
+                        ],
                         ports=[client.V1ContainerPort(container_port=PORT)],
                         readiness_probe=client.V1Probe(
                             http_get=client.V1HTTPGetAction(path="/healthz", port=PORT),

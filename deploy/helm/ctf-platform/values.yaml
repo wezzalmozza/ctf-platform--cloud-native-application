@@ -43,7 +43,31 @@ instances:
   # Separate domain, so vulnerable pages cannot touch the platform's cookies.
   domain: challenges.localhost
   url: http://{host}:30080
+  # Challenges with their own image, challenge-<slug>...
   slugs: [web-sqli, web-xss, crypto-basic]
+  # ...and those that share the image challenge-kit.
+  kitSlugs:
+    - web-traversal
+    - web-jwt
+    - crypto-rsa
+    - crypto-seed
+    - crypto-ecb
+    - osint-robots
+    - osint-profile
+    - osint-geo
+    - osint-pivot
+    - forensics-polyglot
+    - forensics-pcap
+    - forensics-lsb
+    - forensics-disk
+    - pwn-overflow
+    - pwn-ret2win
+    - pwn-format
+    - pwn-heap
+    - reverse-strings
+    - reverse-pyc
+    - reverse-xor
+    - reverse-vm
   maxPerTeam: 2
   ttlSeconds: 1800
   maxTotal: 10

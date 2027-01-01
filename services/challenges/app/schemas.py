@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class Category(StrEnum):
     WEB = "web"
     CRYPTO = "crypto"
+    OSINT = "osint"
     FORENSICS = "forensics"
     REVERSE = "reverse"
     PWN = "pwn"
