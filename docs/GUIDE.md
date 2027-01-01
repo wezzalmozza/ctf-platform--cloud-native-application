@@ -1135,6 +1135,7 @@ git push origin main
 | [`deploy/monitoring/alloy-values.yaml`](../deploy/monitoring/alloy-values.yaml) | Which logs to read and where to send them |
 | [`deploy/monitoring/resources.yaml`](../deploy/monitoring/resources.yaml) | What Prometheus reads, the 6 alerts, the NetworkPolicy |
 | [`deploy/monitoring/dashboard.json`](../deploy/monitoring/dashboard.json) | The "CTF Platform" dashboard |
+| [`deploy/monitoring/pods-dashboard.json`](../deploy/monitoring/pods-dashboard.json) | The "Kubernetes Pods" dashboard: status, CPU, memory and restarts of each pod |
 | [`scripts/monitoring-install.sh`](../scripts/monitoring-install.sh) | Installs everything |
 | [`scripts/verify-monitoring.py`](../scripts/verify-monitoring.py) | Checks everything |
 
@@ -1242,7 +1243,7 @@ What it does:
 1. Downloads the three charts at fixed versions and verifies their checksums. To change a version, change its address and put the result of `sha256sum` on the new file.
 2. Creates the namespace `monitoring`, with Pod Security `restricted`.
 3. Creates a random Grafana password, only if there is none yet.
-4. Loads the dashboard, then installs Prometheus with Grafana, the alerts, Loki and Alloy.
+4. Loads the two dashboards, then installs Prometheus with Grafana, the alerts, Loki and Alloy.
 
 It can be run again safely: this is how a change in `deploy/monitoring/` is applied.
 
@@ -1260,7 +1261,7 @@ It can be run again safely: this is how a change in `deploy/monitoring/` is appl
 | Metrics | Prometheus reads the five services, the flag attempts and Kubernetes |
 | Alerts | The 6 alerts are loaded, and none has an error |
 | Logs | Loki receives the logs, without the health checks |
-| Grafana | The dashboard is installed, both sources answer, every metric query is valid |
+| Grafana | The two dashboards are installed, both sources answer, every metric query is valid |
 | Private | The platform cannot reach the monitoring, and `/metrics` is not public |
 
 **8. Open Grafana**
@@ -1272,7 +1273,7 @@ kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-passwor
 kubectl -n monitoring port-forward svc/prometheus-grafana 3000:80
 ```
 
-Then open <http://localhost:3000/d/ctf-platform>.
+Then open <http://localhost:3000/d/ctf-platform> for the platform, or <http://localhost:3000/d/ctf-pods> for the pods. On the second one, the lists at the top choose the namespace and the pods.
 
 - **What you must see:** `5` services answering, and curves after `verify-k8s.py`. "Server errors" shows `No data` when there are none.
 - **The logs:** **Explore**, then **Loki**, with a query such as `{namespace="ctf", container="submissions"}`.

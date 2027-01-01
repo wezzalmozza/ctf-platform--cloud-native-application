@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks that metrics, logs, alerts and the dashboard work, and that they stay private."""
+"""Checks that metrics, logs, alerts and the dashboards work, and that they stay private."""
 
 import base64
 import json
@@ -19,9 +19,12 @@ os.environ["KUBECONFIG"] = os.environ.get(
 )
 SITE = os.environ.get("CTF_URL", "http://ctf.localhost:30080")
 SERVICES = {"teams", "challenges", "submissions", "scoreboard", "instances"}
-DASHBOARD = json.loads(
-    (Path(__file__).parent.parent / "deploy/monitoring/dashboard.json").read_text()
-)
+DASHBOARDS = [
+    json.loads((Path(__file__).parent.parent / "deploy/monitoring" / name).read_text())
+    for name in ("dashboard.json", "pods-dashboard.json")
+]
+# What Grafana would put in place of the variables of the queries.
+VARIABLES = {"$__rate_interval": "5m", "$__range": "1h", "$namespace": "ctf", "$pod": ".+"}
 failures = 0
 
 
@@ -43,6 +46,12 @@ def api(service: str, path: str, **params: str) -> dict:
         return json.loads(result.stdout)["data"]
     except (ValueError, KeyError):
         return {"error": result.stderr.strip() or result.stdout[:200]}
+
+
+def fill(query: str) -> str:
+    for name, value in VARIABLES.items():
+        query = query.replace(name, value)
+    return query
 
 
 def metrics(query: str) -> list[dict]:
@@ -110,7 +119,12 @@ try:
         raise SystemExit("Grafana cannot be reached: run ./scripts/monitoring-install.sh")
     grafana_port = found[1]
 
-    queries = {p["title"]: p["targets"] for p in DASHBOARD["panels"] if p["type"] != "logs"}
+    queries = {
+        f"{d['title']}: {p['title']}": p["targets"]
+        for d in DASHBOARDS
+        for p in d["panels"]
+        if p["type"] != "logs"
+    }
     private = ["monitoring-prometheus:9090", "loki:3100", "prometheus-grafana:80"]
     with ThreadPoolExecutor(6) as pool:
         up = pool.submit(eventually, services_up, accept=lambda s: s == SERVICES)
@@ -129,13 +143,15 @@ try:
             title: [
                 pool.submit(
                     api, "monitoring-prometheus:9090", "/api/v1/query",
-                    query=target["expr"].replace("$__rate_interval", "5m"),
+                    query=fill(target["expr"]),
                 )
                 for target in targets
             ]
             for title, targets in queries.items()
         }  # fmt: skip
-        dashboard = pool.submit(grafana, f"/api/dashboards/uid/{DASHBOARD['uid']}")
+        dashboards = {
+            d["title"]: pool.submit(grafana, f"/api/dashboards/uid/{d['uid']}") for d in DASHBOARDS
+        }
         sources = {
             name: pool.submit(grafana, f"/api/datasources/uid/{name}/health")
             for name in ("prometheus", "loki")
@@ -164,7 +180,8 @@ check("Loki receives the platform's logs", bool(containers), "no line in the las
 check("health checks are filtered out", not probes.result(), probes.result()[:1])
 
 print("== Grafana ==")
-check("the CTF dashboard is installed", "dashboard" in dashboard.result(), dashboard.result())
+for title, result in dashboards.items():
+    check(f"dashboard installed: {title}", "dashboard" in result.result(), result.result())
 for name, result in sources.items():
     check(f"connected to {name}", result.result().get("status") == "OK", result.result())
 errors = {t: r.result() for t, rs in panels.items() for r in rs if "error" in r.result()}

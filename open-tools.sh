@@ -9,12 +9,13 @@ sleep 2
 
 echo
 echo "Grafana    : http://localhost:3000/d/ctf-platform"
+echo "Pods       : http://localhost:3000/d/ctf-pods"
 echo "Argo CD    : https://localhost:8443"
 echo "Prometheus : http://localhost:9090/alerts"
 echo
-echo -n "Grafana admin password : "
-kubectl -n monitoring get secret prometheus-grafana -o jsonpath='{.data.admin-password}' | base64 -d; echo
-echo -n "Argo CD admin password : "
+echo -n "Grafana (user admin) password : "
+kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d; echo
+echo -n "Argo CD (user admin) password : "
 kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
 
 wait

@@ -39,13 +39,14 @@ if ! kubectl -n monitoring get secret grafana-admin >/dev/null 2>&1; then
     --from-literal=admin-user=admin --from-file=admin-password=<(openssl rand -hex 16 | tr -d '\n')
 fi
 kubectl -n monitoring create configmap ctf-dashboard --dry-run=client -o yaml \
-  --from-file=ctf-platform.json=deploy/monitoring/dashboard.json | kubectl apply -f -
+  --from-file=ctf-platform.json=deploy/monitoring/dashboard.json \
+  --from-file=ctf-pods.json=deploy/monitoring/pods-dashboard.json | kubectl apply -f -
 kubectl -n monitoring label configmap ctf-dashboard --overwrite grafana_dashboard=1
 
 echo "== Installation (several minutes the first time) =="
-# The checksum restarts Grafana when the dashboard has changed.
+# The checksum restarts Grafana when a dashboard has changed.
 install prometheus --set-string \
-  "grafana.podAnnotations.dashboard=$(sha256sum deploy/monitoring/dashboard.json | cut -c1-16)"
+  "grafana.podAnnotations.dashboard=$(cat deploy/monitoring/{dashboard,pods-dashboard}.json | sha256sum | cut -c1-16)"
 kubectl apply -f deploy/monitoring/resources.yaml
 install loki
 install alloy
@@ -53,5 +54,5 @@ install alloy
 echo
 echo "Monitoring ready. To open Grafana:"
 echo "  kubectl -n monitoring port-forward svc/prometheus-grafana 3000:80"
-echo "  then http://localhost:3000/d/ctf-platform, user admin, password:"
+echo "  then http://localhost:3000/d/ctf-platform or http://localhost:3000/d/ctf-pods, user admin, password:"
 echo "  kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d; echo"
