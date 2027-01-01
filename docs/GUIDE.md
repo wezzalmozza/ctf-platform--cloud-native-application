@@ -1536,6 +1536,9 @@ The code was written with an AI assistant (Claude). The project owner made the d
 **Differences from this guide:** in reality, Phases 1 and 2 were written together, and the Instances service came before the challenges. The first Challenges service used a temporary admin key and a script called `verify-phase1.sh`; Keycloak and `verify-stack.sh` replaced them. The metrics and the monitoring were one commit, and the monitoring was installed while CI was still running. The guide shows the order that is easiest to follow alone.
 
 ---
+kubectl -n challenges get pods -o jsonpath='{range .items[*]}{.spec.containers[0].env[?(@.name=="CHALLENGE")].value}{"  "}{.spec.containers[0].env[?(@.name=="FLAG")].value}{"\n"}{end}'
+
+This prints the challenge name and flag for every running instance, across all teams. Players can't do this, because it needs your cluster access.
 
 ## 13. Final checklist
 
